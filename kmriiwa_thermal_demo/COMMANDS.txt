@@ -1,34 +1,99 @@
-Thermal console quick reference
+KUKA thermal controls — installed firmware and current test status, 2026-12-04
 
-Run from the repository root. Start by reading both boards:
+Installed nozzle: f18231961aa268eea1ab5719c651f16051aa7425.
+Installed bed: 117fef51761607cdc6549ce0304adc2e8ed67e03.
+Both installed images passed avrdude verification. Backups are retained.
+No ROS Master is needed for this Python thermal console.
 
-    python3 kmriiwa_thermal_demo/scripts/thermal_demo.py --read-only
+INSTALLED NOZZLE UPDATE
+The fifth faulty conversion within a rolling three-second window confirms
+an RTD fault. The approved nozzle image was uploaded and readback-verified.
+Post-boot STATE=ok; SET/PWM/GATE/FEED/ACTIVE were all zero.
+No additional tests or compilation, heating, feed or robot motion were started
+during this upload. The earlier one-time nozzle compile had passed.
+Single faults still pause continuous feed immediately; failure to recover a
+valid sample within 500 ms can end feed as sensor_stale before five faults.
+No automatic RESET or automatic restart is enabled.
+
+CURRENT BLOCKER
+The bed lease test passed: after nine seconds without commands, target/duty
+were zero and STOP_REASON=lease. A later STATUS did not restart heating.
+The revision-2 network run failed after 6.0853 seconds: the nozzle transaction
+reset (ConnectionResetError 104); the bed replied in the same cycle.
+Both boards were confirmed at zero output after cleanup.
+The 215 C nozzle test was NOT started. Ten-minute network acceptance and
+three enclosure cold starts remain pending. No feed or robot test was sent.
+
+Do not start heating or feeding from this sheet while that communication
+failure remains unresolved. Do not open a second console during acceptance.
+
+READ STATUS
+The matching source/parser has been synchronized and SHA256-verified in the
+active package. No ROS Master is needed.
+
+```bash
+cd /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo
+python3 scripts/thermal_demo.py --read-only
+```
 
 At the thermal prompt:
 
-    devices
-    status all
-    status nozzle
-    quit
+```text
+status all
+status nozzle
+watch all
+```
 
-After verifying the boards, open the Ethernet control session:
+Ctrl+C leaves watch and returns to the thermal prompt. Use quit to exit.
+Read-only mode blocks temperature, fan and feed changes. STATUS still renews
+the bed's eight-second command lease, but never restores an expired target.
 
-    python3 kmriiwa_thermal_demo/scripts/thermal_demo.py
+The matching isolated console is also available here:
 
-Enter commands individually at the thermal prompt. Use a nozzle target
-suitable for the installed hotend and filament. Continuous feed requires
-valid temperature feedback, an inactive external gate, and both the
-measured temperature and target at or above 170 C.
+```bash
+cd /home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/review_workspace/src/kmriiwa_thermal_demo
+python3 scripts/thermal_demo.py --read-only
+```
 
-    status nozzle
-    fan nozzle 35
-    feed nozzle 1.5
-    feed nozzle 0
-    off all
-    status all
-    quit
+STOP OUTPUTS, IF NEEDED
+After any acceptance process has finished, start the control console:
 
-Use `feed nozzle 1.5 2` for a two-second jog. If a feed session stops,
-check the last manual feed stop reason with `status nozzle`.
+```bash
+cd /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo
+python3 scripts/thermal_demo.py
+```
 
-See README.md in this directory for firmware upload and fault behavior.
+At the thermal prompt:
+
+```text
+feed nozzle 0
+off all
+status all
+quit
+```
+
+Verify nozzle SET=0/PWM=0/ACTIVE=0 and bed SET=0/DUTY=0.
+OFF stops nozzle manual feed and heating but does not make an active external
+analog-feed gate safe at an already hot nozzle. Keep that external gate off.
+If commands cannot be delivered, the onsite operator must use the physical
+means to stop heater/drive power. Do not wait for a console acknowledgment.
+
+DIAGNOSTICS
+Nozzle: RTDERR counts confirmed fault episodes; RTDFILT counts discarded,
+unconfirmed faulted samples. STOP_REASON and PAUSE explain feed stops/pauses.
+Bed: LEASE indicates a recent accepted command; STOP_REASON=lease records
+expiry even if the latest STATUS has renewed LEASE to 1.
+Installed nozzle: five RTD faults within three seconds latch heat off.
+The separate three-consecutive-fault trip has been removed.
+Nozzle temperature/freshness, external-gate and manual-feed lease protections
+remain active. Maximum configured targets remain nozzle 230 C / bed 60 C.
+
+Full version history, backup paths and remaining acceptance criteria:
+
+```bash
+less /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo/docs/FIRMWARE_REVIEW_20261204.md
+less /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo/docs/HARDWARE_RESULTS_20261204.md
+less /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo/docs/RTD_5_IN_3S_20261204.md
+```
+
+Account creation and smartPAD IP work remain deferred.

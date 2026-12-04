@@ -9,7 +9,7 @@ This repository contains the heater and filament feed controls for a robotic add
 | [Thermal console](kmriiwa_thermal_demo/README.md) | Ubuntu commands for temperatures, heater output, fan PWM, and filament feed. The console runs directly with Python 3. |
 | [KMR iiwa circle demo](kmriiwa_circle_demo/README.md) | Offline path generation and ROS Noetic/MoveIt planning for a three-layer arm dry run. |
 
-The [original nozzle sketch](extruder_node.ino) is kept for reference to the external gate and analog-rate interface. The updated sketch also accepts feed commands from the console and stops manual feed if the console stops renewing its lease for 1.5 seconds.
+On the `firmware-fixes` branch, both top-level sketches are convenience copies of the canonical files under `kmriiwa_thermal_demo/firmware`. See the [firmware review and acceptance guide](kmriiwa_thermal_demo/docs/FIRMWARE_REVIEW_20261204.md) for the preserved baseline, RTD filtering, slow heater control, bed lease and bounded W5100 transport. The nozzle now runs approved revision `f18231961aa268eea1ab5719c651f16051aa7425`; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. Both installed images passed avrdude verification. Hardware acceptance is incomplete.
 
 ## Start here
 
@@ -23,8 +23,11 @@ At the prompt, use `status all` to check the two boards and `status nozzle` to s
 
 ## What has been verified
 
-- **On the equipment:** Ubuntu received status from both Arduino boards. The operator confirmed sustained motor feed from the console.
-- **In software:** The nozzle firmware compiled for the Arduino Mega 2560. A 20-scenario simulation covered the feed lease, recovery window, RTD shutdown thresholds, and heater output. The circle demo has offline geometry and ROS adapter tests.
-- **Still to verify:** Physical RTD fault recovery, the measured filament feed rate, and execution of the arm path on the robot. A calibrated nozzle tool center point (TCP) and extrusion synchronized to arm motion are needed before a printing trial.
+- **On the equipment:** Both revision-2 uploads verified, and both boards replied to STATUS and NETSTATUS. The bed switched its target and duty to zero after a nine-second command silence and reported `STOP_REASON=lease`; a later STATUS did not restart heating. Both outputs were confirmed zero after that test. The operator's earlier sustained-feed result is separate from these firmware acceptance tests.
+- **Completed before upload:** Both controllers compiled with Arduino CLI for the Mega 2560. Existing checks exercised actual thermal/transport code and legacy/new STATUS parsing. See the review guide for the toolchain and results. No additional offline tests are required before the current authorized hardware acceptance.
+- **Hardware blocker:** The revision-2 communication run stopped at 6.0853 seconds after a nozzle transaction reset (`ConnectionResetError 104`). Both boards were confirmed at zero output after cleanup. The 215°C nozzle test was not started. The revision does not yet satisfy the communication acceptance criterion.
+- **Still to verify:** Three enclosure cold starts, ten-minute communication stability and a 215±3°C nozzle hold for three minutes. Measured filament feed and synchronized arm/extrusion remain separate milestones. Current acceptance sends no feed or robot commands.
 
 The added packages include their own BSD 3-Clause notices. The nozzle update builds on the repository’s [original Arduino implementation](https://github.com/cais-psu/3D_Printing_KUKAarm/commit/0933da52dc42983a0212b5a4731fdb199820c6cf).
+
+The later [RTD threshold source update](kmriiwa_thermal_demo/docs/RTD_5_IN_3S_20261204.md) changes confirmation to five faults in a rolling three-second window. The approved nozzle update has been uploaded and readback-verified. No heating, feed or robot motion was started during that upload.

@@ -60,6 +60,8 @@ class Status:
     feed_lease: bool = False
     stop_reason: Optional[str] = None
     pause_reason: Optional[str] = None
+    rtd_filtered: Optional[str] = None
+    heater_lease: Optional[bool] = None
 
     @property
     def feed_paused(self) -> bool:
@@ -184,27 +186,44 @@ def parse_status(line: str, kind: str) -> Status:
     raw = line.rstrip("\r\n")
     if len(raw) > MAX_LINE or not raw.isascii() or not raw.isprintable():
         raise BoardError("STATUS reply contains invalid characters or exceeds the length limit.")
-    prefix, marker, state = raw.partition(" STATE=")
-    if not marker or not state or not prefix.startswith("T="):
+    prefix, marker, state_tail = raw.partition(" STATE=")
+    if not marker or not state_tail or not prefix.startswith("T="):
         raise BoardError("STATUS reply is missing temperature or board state.")
+    # Legacy STATE messages may contain spaces. New firmware appends explicit
+    # key=value fields after that message, leaving the original wire prefix intact.
+    state_words = state_tail.split()
+    suffix_at = next((index for index, word in enumerate(state_words) if "=" in word), len(state_words))
+    state = " ".join(state_words[:suffix_at])
+    if not state:
+        raise BoardError("STATUS reply is missing the board state.")
     fields = {}
-    for token in prefix.split():
+    for token in prefix.split() + state_words[suffix_at:]:
         key, delimiter, value = token.partition("=")
         if not delimiter or not value or key in fields:
             raise BoardError("STATUS reply contains a malformed or duplicate field.")
         fields[key] = value
     expected = {"T", "SET", "DUTY"} if kind == "bed" else {"T", "SET", "PWM", "GATE", "FEED", "FAN"}
-    optional = {"RTDERR", "JOG", "ACTIVE", "LEASE", "STOP_REASON", "PAUSE"} if kind == "nozzle" else set()
+    optional = ({"RTDERR", "RTDFILT", "JOG", "ACTIVE", "LEASE", "STOP_REASON", "PAUSE"}
+                if kind == "nozzle" else {"LEASE", "STOP_REASON"})
     if not expected <= fields.keys() or fields.keys() - expected - optional:
         raise BoardError(f"STATUS reply does not match the configured {kind} board.")
     temp = _decimal(fields, "T")
     target = _decimal(fields, "SET", 0, FIRMWARE_MAX_C[kind])
+    stop_reason = fields.get("STOP_REASON")
+    if stop_reason is not None and not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", stop_reason):
+        raise BoardError("Invalid stop reason.")
     if kind == "bed":
-        return Status(temp, target, _decimal(fields, "DUTY", 0, 100), None, None, None, None, state, raw)
+        heater_lease = bool(_integer(fields, "LEASE", 1)) if "LEASE" in fields else None
+        return Status(temp, target, _decimal(fields, "DUTY", 0, 100), None, None, None, None, state, raw,
+                      stop_reason=stop_reason, heater_lease=heater_lease)
     rtd = fields.get("RTDERR")
     if rtd is not None and (not re.fullmatch(r"[0-9]+(?:/0x[0-9A-Fa-f]{1,2})?", rtd)
                             or int(rtd.split("/")[0]) > 65535):
         raise BoardError(f"Invalid RTD fault field {rtd!r}.")
+    filtered = fields.get("RTDFILT")
+    if filtered is not None and (not re.fullmatch(r"[0-9]+(?:/0x[0-9A-Fa-f]{1,2})?", filtered)
+                                 or int(filtered.split("/")[0]) > 65535):
+        raise BoardError(f"Invalid filtered RTD fault field {filtered!r}.")
     jog_rate = None
     if "JOG" in fields or "ACTIVE" in fields:
         if fields.get("JOG") != "1" or "ACTIVE" not in fields:
@@ -213,9 +232,6 @@ def parse_status(line: str, kind: str) -> Status:
     feed_lease = "LEASE" in fields
     if feed_lease and (fields["LEASE"] != "1" or jog_rate is None):
         raise BoardError("Incomplete continuous feed status.")
-    stop_reason = fields.get("STOP_REASON")
-    if stop_reason is not None and not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", stop_reason):
-        raise BoardError("Invalid manual feed stop reason.")
     pause_reason = fields.get("PAUSE")
     if pause_reason is not None and (pause_reason not in ("none", "rtd_fault") or not feed_lease):
         raise BoardError("Invalid continuous feed pause status.")
@@ -223,7 +239,8 @@ def parse_status(line: str, kind: str) -> Status:
         raise BoardError("Paused continuous feed must report zero speed and no stop reason.")
     return Status(temp, target, _integer(fields, "PWM", 255) * 100.0 / 255.0,
                   _integer(fields, "FAN", 255), bool(_integer(fields, "GATE", 1)),
-                  _decimal(fields, "FEED", 0, 10), rtd, state, raw, jog_rate, feed_lease, stop_reason, pause_reason)
+                  _decimal(fields, "FEED", 0, 10), rtd, state, raw, jog_rate, feed_lease, stop_reason, pause_reason,
+                  rtd_filtered=filtered)
 
 
 def _remaining(deadline):
