@@ -2,6 +2,8 @@
 
 **Approved revision `117fef51761607cdc6549ce0304adc2e8ed67e03` is installed on both boards and both avrdude writes verified. Hardware acceptance is incomplete: the bed lease passed, but the revision-2 communication run failed. Heating to 215°C was not started. No feed or robot commands were sent.**
 
+**Later source change awaiting upload:** the RTD confirmation threshold is now five faulty conversions within a rolling three-second window, with no separate three-consecutive trip. The installed revision and physical results below predate this threshold change. See [RTD threshold change](RTD_5_IN_3S_20261204.md).
+
 ## Deployment and hardware results
 
 | Item | Result as of 2026-12-04 |

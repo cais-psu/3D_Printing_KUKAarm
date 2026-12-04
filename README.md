@@ -29,3 +29,5 @@ At the prompt, use `status all` to check the two boards and `status nozzle` to s
 - **Still to verify:** Three enclosure cold starts, ten-minute communication stability and a 215±3°C nozzle hold for three minutes. Measured filament feed and synchronized arm/extrusion remain separate milestones. Current acceptance sends no feed or robot commands.
 
 The added packages include their own BSD 3-Clause notices. The nozzle update builds on the repository’s [original Arduino implementation](https://github.com/cais-psu/3D_Printing_KUKAarm/commit/0933da52dc42983a0212b5a4731fdb199820c6cf).
+
+The later [RTD threshold source update](kmriiwa_thermal_demo/docs/RTD_5_IN_3S_20261204.md) changes confirmation to five faults in a rolling three-second window. It is separate from the installed revision and awaits nozzle firmware upload.

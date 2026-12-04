@@ -136,26 +136,30 @@ int main(int argc, char **argv) {
     assert(rtdFaultCount == 0 && rtdFilteredCount == 1 && rtdLastFilteredFault == 4);
     assert(rtd.clears == 1 && heaterAnalogWrites == 0);
   } else if (test == "consecutive_faults") {
-    for (unsigned i = 0; i < 3; ++i) { nowMs = 100 + i * 250; recordRtdFault(0x10, nowMs); }
+    for (unsigned i = 0; i < 4; ++i) {
+      nowMs = 100 + i * 250; recordRtdFault(0x10, nowMs);
+      assert(!aborted && rtdFaultCount == 0 && rtdFilteredCount == i + 1);
+    }
+    nowMs = 1100; recordRtdFault(0x10, nowMs);
     assert(aborted && std::string(abortMsg) == "rtd_fault");
     assert(target == 0 && heatPwm == 0 && pins[PIN_HEATER] == LOW);
-    assert(rtdFaultCount == 1 && rtdFilteredCount == 2 && lastFeedStop == STOP_RTD_FAULT);
-    recordRtdFault(0x04, 900);
-    assert(rtdFaultCount == 1 && rtdFilteredCount == 2 && rtdLastFault == 0x10);
+    assert(rtdFaultCount == 1 && rtdFilteredCount == 4 && lastFeedStop == STOP_RTD_FAULT);
+    recordRtdFault(0x04, 1400);
+    assert(rtdFaultCount == 1 && rtdFilteredCount == 4 && rtdLastFault == 0x10);
     Print out; statusLine(out);
     assert(out.text.find("RTDERR=1/0x10") != std::string::npos);
     assert(out.text.find("STOP_REASON=rtd") != std::string::npos);
-    assert(out.text.find("STATE=rtd_fault RTDFILT=2/0x10\n") != std::string::npos);
+    assert(out.text.find("STATE=rtd_fault RTDFILT=4/0x10\n") != std::string::npos);
   } else if (test == "rolling_faults") {
-    for (uint32_t at : {100U, 1300U, 2700U, 4800U}) {
+    for (uint32_t at : {100U, 700U, 1500U, 2300U, 3100U}) {
       rtdFaultRun = 0; nowMs = at; recordRtdFault(4, at);
     }
-    assert(aborted && rtdFaultCount == 1 && rtdFilteredCount == 3);
+    assert(aborted && rtdFaultCount == 1 && rtdFilteredCount == 4);
   } else if (test == "window_expires") {
-    for (uint32_t at : {100U, 2000U, 4000U, 5101U}) {
-      rtdFaultRun = 0; nowMs = at; recordRtdFault(4, at);
+    for (uint32_t at : {100U, 900U, 1700U, 2500U, 3101U}) {
+      nowMs = at; recordRtdFault(4, at);
     }
-    assert(!aborted && rtdFaultCount == 0 && rtdFilteredCount == 4);
+    assert(!aborted && rtdFaultCount == 0 && rtdFilteredCount == 5);
   } else if (test == "freshness") {
     manualMode = MANUAL_LEASED; manualDeadline = 2000; manualRate = 1.5;
     stepsLeft = -1; lastGoodRtd = 50; nowMs = 250;
@@ -173,12 +177,12 @@ int main(int argc, char **argv) {
     assert(!manualPaused && manualMode == MANUAL_LEASED && lastGoodRtd == 500);
     assert(pins[PIN_EN] == LOW);
   } else if (test == "reset_latch") {
-    for (unsigned i = 0; i < 3; ++i) recordRtdFault(4, i * 250);
+    for (unsigned i = 0; i < 5; ++i) recordRtdFault(4, i * 250);
     Print out; char reset[] = "RESET"; handleCommand(reset, out);
     assert(!aborted && !rtdFaultLatched && !rtdSampleValid && target == 0 && heatPwm == 0);
     assert(rtdFaultRun == 0 && rtdWindowCount == 0 && rtdWindowNext == 0);
-    assert(rtdFaultCount == 1 && rtdFilteredCount == 2);
-    recordRtdFault(4, 700); assert(!aborted && rtdFilteredCount == 3);
+    assert(rtdFaultCount == 1 && rtdFilteredCount == 4);
+    recordRtdFault(4, 1400); assert(!aborted && rtdFilteredCount == 5);
   } else if (test == "runaway") {
     heatPwm = 205; checkHeaterRunaway(0);
     checkHeaterRunaway(19999); assert(!aborted);
@@ -210,11 +214,12 @@ int main(int argc, char **argv) {
     assert(heaterAnalogWrites == 0);
   } else if (test == "clock_wrap") {
     const uint32_t start = UINT32_MAX - 100;
-    rtdFaultRun = 0; recordRtdFault(4, start);
-    rtdFaultRun = 0; recordRtdFault(4, start + 1000U);
-    rtdFaultRun = 0; recordRtdFault(4, start + 2000U);
-    rtdFaultRun = 0; recordRtdFault(4, start + 3000U);
-    assert(aborted);
+    for (uint32_t elapsed : {0U, 750U, 1500U, 2250U}) {
+      rtdFaultRun = 0; nowMs = start + elapsed; recordRtdFault(4, nowMs);
+      assert(!aborted);
+    }
+    rtdFaultRun = 0; nowMs = start + 3000U; recordRtdFault(4, nowMs);
+    assert(aborted && rtdFaultCount == 1 && rtdFilteredCount == 4);
   } else if (test == "loop_guard") {
     KukaThermal::guardTripped = true;
     nowMs = 1000; lastPid = nowMs;

@@ -4,6 +4,8 @@ Both Arduino boards now run approved revision `117fef51761607cdc6549ce0304adc2e8
 
 This revision starts from the last verified deployed nozzle source containing `* Ethernet attempt=...` and `NETSTATUS`, rather than the older November 13 sketch. Baseline hashes and verification limits are recorded in the guide.
 
+**Pending nozzle firmware update:** the source now confirms an RTD fault only on the fifth faulty conversion within a rolling three-second window. This threshold has not been uploaded. Read [the threshold change note](docs/RTD_5_IN_3S_20261204.md). The installed revision above still uses its previous threshold.
+
 ## Firmware and build
 
 Canonical sketches: [extruder_node](firmware/extruder_node/extruder_node.ino) and [bed_node](firmware/bed_node/bed_node.ino). Both use the bundled [KukaThermal library](firmware/libraries/KukaThermal). The nozzle also uses Adafruit MAX31865 1.6.2 and Adafruit BusIO 1.17.4. The transport supports **W5100 on Arduino Mega 2560**; it is not a W5500 driver.
@@ -21,11 +23,11 @@ arduino-cli compile --fqbn arduino:avr:mega:cpu=atmega2560 \
 
 The [build utility](../tools/compile_firmware.py) records logs, source hashes and HEX hashes without opening a port or uploading firmware.
 
-## Installed firmware behavior
+## Source firmware behavior
 
 | Change | Result |
 | --- | --- |
-| RTD filter | Clear/discard faulted conversions. Three consecutive faults or four within five seconds latch `STATE=rtd_fault`, zero target/output and set `STOP_REASON=rtd`. |
+| RTD filter | Clear/discard faulted conversions. Five faults within a rolling three-second window latch `STATE=rtd_fault`, zero target/output and set `STOP_REASON=rtd`. |
 | RTD counters | `RTDERR` counts confirmed episodes. Appended `RTDFILT` counts unconfirmed filtered samples. Totals survive RESET until power cycling. |
 | Heater switching | One-second nonblocking D11 window; PWM still means 0–255 PID demand. RTD conversion begins at least 30 ms after a heater edge. Fan D12 PWM remains independent. |
 | Nozzle runaway | Demand above 80% for 20 seconds with less than 2°C rise latches heat off with `STOP_REASON=runaway`. Existing range/jump/overtemperature checks remain. |

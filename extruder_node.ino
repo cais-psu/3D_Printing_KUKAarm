@@ -37,7 +37,7 @@
   V5 (2026-11-01): heater now driven through a NOYITO PC817 opto into the
   HiLetgo MOSFET Control plug (D11 HIGH = heater on, unchanged).
   Isolated MAX31865 faults are cleared and their readings are discarded.
-  Three consecutive faults, or four faults within five seconds, latch heat off.
+  Five faults within a rolling three-second window latch heat off.
   D11 uses a one-second time-proportional heater window.
   STATUS reports RTDERR=<count>/<last fault code>, STOP_REASON=<code>,
   and PAUSE=<none|rtd_fault> for the leased manual feed.
@@ -122,9 +122,8 @@ const float    RUNAWAY_RISE = 2.0;
 const uint8_t  RUNAWAY_PWM_MIN = 204;   // strictly greater than 80% demand
 const uint32_t HEATER_WINDOW_MS = 1000;
 const uint16_t RTD_SWITCH_QUIET_MS = 30;
-const uint8_t  RTD_CONSECUTIVE_LIMIT = 3;
-const uint8_t  RTD_WINDOW_FAULT_LIMIT = 4;
-const uint32_t RTD_FAULT_WINDOW_MS = 5000;
+const uint8_t  RTD_WINDOW_FAULT_LIMIT = 5;
+const uint32_t RTD_FAULT_WINDOW_MS = 3000;
 
 // ---------------- PID ----------------
 float Kp = 18.0;
@@ -398,13 +397,14 @@ void recordRtdFault(uint8_t fault, uint32_t sampledAt) {
   rtd.clearFault();
   rtdSampleValid = false;
   if (rtdFaultLatched) return;
-  if (rtdFaultRun < RTD_CONSECUTIVE_LIMIT) ++rtdFaultRun;
+  // Track recovery for PID handling; only the rolling window confirms a fault.
+  if (rtdFaultRun < 255) ++rtdFaultRun;
   rtdFaultTimes[rtdWindowNext] = sampledAt;
   rtdWindowNext = (rtdWindowNext + 1) % RTD_WINDOW_FAULT_LIMIT;
   if (rtdWindowCount < RTD_WINDOW_FAULT_LIMIT) ++rtdWindowCount;
   const bool repeatedInWindow = rtdWindowCount == RTD_WINDOW_FAULT_LIMIT &&
       sampledAt - rtdFaultTimes[rtdWindowNext] <= RTD_FAULT_WINDOW_MS;
-  if (rtdFaultRun >= RTD_CONSECUTIVE_LIMIT || repeatedInWindow) {
+  if (repeatedInWindow) {
     rtdFaultLatched = true;
     rtdLastFault = fault;
     if (rtdFaultCount < 65535) ++rtdFaultCount;
