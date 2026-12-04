@@ -297,6 +297,10 @@ void CooperativeEthernet::pollSocket(uint8_t index, CommandHandler handler) {
           fail();
         return;
       }
+      // Sn_CR clearing acknowledges the command, not its completion. The
+      // socket may have advanced while reading Sn_CR, so never make a close
+      // decision using the earlier Sn_SR snapshot.
+      if (!read8(base + kStatus, state)) { fail(); return; }
       if (socket.phase == OPEN_WAIT) {
         if (state == kInit) command(index, kListen, LISTEN_WAIT);
         else if (state == kListening || state == kSynReceived ||
@@ -310,8 +314,7 @@ void CooperativeEthernet::pollSocket(uint8_t index, CommandHandler handler) {
             state == kEstablished || state == kPeerClosed) {
           socket.phase = LISTENING;
           socket.connectedAt = 0;
-        } else if (state == kClosed) socket.phase = CLOSED;
-        else if (static_cast<uint32_t>(now - socket.phaseStarted) >= kCommandWaitMs)
+        } else if (static_cast<uint32_t>(now - socket.phaseStarted) >= kCommandWaitMs)
           close(index);
       } else if (socket.phase == RECV_WAIT) {
         socket.phase = socket.commandIssued ? REPLY_WAIT_SPACE : RECEIVING;

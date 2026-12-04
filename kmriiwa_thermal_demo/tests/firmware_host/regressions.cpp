@@ -49,7 +49,103 @@ void start(KukaThermal::CooperativeEthernet &network, FakeW5100 &device) {
   drive(network, device, 5);
 }
 
+// The real W5100 accepts a command (Sn_CR becomes zero) separately from
+// updating Sn_SR. Make the two register reads non-atomic, unlike the default
+// fake, and record a forced close of an already accepted, unreplied peer.
+class AsyncStatusW5100 : public FakeW5100 {
+ public:
+  uint8_t delayedCommand = 0x02;
+  uint8_t transitionStatus = 0x13;
+  bool finishAtCommandRead = true;
+  bool transitionPending = false;
+  uint8_t completedStatus = 0;
+  unsigned acceptedPeerForcedCloses = 0;
+
+  void finishTransition() {
+    memory[base(0) + 3] = completedStatus;
+    transitionPending = false;
+  }
+
+  bool read(uint16_t address, uint8_t *data, uint16_t length) override {
+    if (transitionPending && finishAtCommandRead &&
+        address == base(0) + 1) finishTransition();
+    return FakeW5100::read(address, data, length);
+  }
+
+  bool write(uint16_t address, const uint8_t *data, uint16_t length) override {
+    if (address == base(0) + 1 && length == 1 && data[0] == 0x10 &&
+        memory[base(0) + 3] == 0x17 && replies[0].empty())
+      ++acceptedPeerForcedCloses;
+    const bool result = FakeW5100::write(address, data, length);
+    if (result && address == base(0) + 1 && length == 1 &&
+        data[0] == delayedCommand) {
+      completedStatus = memory[base(0) + 3];
+      memory[base(0) + 3] = transitionStatus;
+      transitionPending = true;
+      delayedCommand = 0;  // Inject one transition, not every later reopen.
+    }
+    return result;
+  }
+};
+
 void networkRegressions() {
+  {
+    AsyncStatusW5100 device;
+    device.fastHandshake = true;
+    KukaThermal::CooperativeEthernet network(device);
+    callbacks = 0;
+    expect(network.begin(MAC, IP), "Delayed LISTEN fixture must initialize");
+    drive(network, device, 2);  // OPEN then LISTEN, status still INIT.
+    fakeMillis += 21;
+    drive(network, device, 12);
+    expect(device.acceptedPeerForcedCloses == 0 &&
+           device.replies[0] == "OK\r\n",
+           "A stale INIT snapshot must not close a peer established before Sn_CR is read");
+  }
+  {
+    AsyncStatusW5100 device;
+    device.fastHandshake = true;
+    device.transitionStatus = 0x00;
+    KukaThermal::CooperativeEthernet network(device);
+    callbacks = 0;
+    expect(network.begin(MAC, IP), "Closed-snapshot LISTEN fixture must initialize");
+    drive(network, device, 2);
+    drive(network, device, 12);
+    expect(device.acceptedPeerForcedCloses == 0 &&
+           device.replies[0] == "OK\r\n",
+           "A stale CLOSED snapshot must not discard an already accepted LISTEN peer");
+  }
+  {
+    AsyncStatusW5100 device;
+    device.fastHandshake = true;
+    device.transitionStatus = 0x00;
+    device.finishAtCommandRead = false;
+    KukaThermal::CooperativeEthernet network(device);
+    callbacks = 0;
+    expect(network.begin(MAC, IP), "Delayed status-update fixture must initialize");
+    drive(network, device, 2);
+    drive(network, device, 5);  // Sn_CR is zero but status has not settled.
+    expect(device.transitionPending && device.memory[FakeW5100::base(0) + 3] == 0,
+           "A transitional CLOSED after accepted LISTEN must retain its bounded wait");
+    device.finishTransition();
+    drive(network, device, 12);
+    expect(device.acceptedPeerForcedCloses == 0 &&
+           device.replies[0] == "OK\r\n",
+           "A delayed LISTEN status update must not reopen over a new connection");
+  }
+  {
+    AsyncStatusW5100 device;
+    device.delayedCommand = 0x01;
+    device.transitionStatus = 0x00;
+    KukaThermal::CooperativeEthernet network(device);
+    callbacks = 0;
+    expect(network.begin(MAC, IP), "Delayed OPEN fixture must initialize");
+    drive(network, device, 1);
+    fakeMillis += 21;
+    drive(network, device, 3);
+    expect(device.memory[FakeW5100::base(0) + 3] == 0x14,
+           "OPEN completion between SR and CR reads must still reach LISTEN");
+  }
   {
     FakeW5100 device;
     KukaThermal::CooperativeEthernet network(device);
