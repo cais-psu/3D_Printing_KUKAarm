@@ -1,8 +1,8 @@
 # Heated bed and nozzle control
 
-The `firmware-fixes` branch is a **review candidate, not an uploaded firmware update**. Read the [review and acceptance guide](docs/FIRMWARE_REVIEW_20261204.md). Matteo reviews the code/diff first; backup and upload follow approval. The active Ubuntu package and installed firmware remain unchanged during review.
+Both Arduino boards now run approved revision `117fef51761607cdc6549ce0304adc2e8ed67e03` from the `firmware-fixes` branch. Both uploads were verified by avrdude. Read the [review and acceptance guide](docs/FIRMWARE_REVIEW_20261204.md) for the original backups, version history and acceptance status. The matching console and firmware source have been synchronized to `/home/yfl/CAIS_WS/src/kmriiwa_thermal_demo` and SHA256-verified. Desktop command publication is tracked separately.
 
-The candidate starts from the last verified deployed nozzle source containing `* Ethernet attempt=...` and `NETSTATUS`, rather than the older November 13 sketch. Baseline hashes and verification limits are recorded in the guide.
+This revision starts from the last verified deployed nozzle source containing `* Ethernet attempt=...` and `NETSTATUS`, rather than the older November 13 sketch. Baseline hashes and verification limits are recorded in the guide.
 
 ## Firmware and build
 
@@ -21,7 +21,7 @@ arduino-cli compile --fqbn arduino:avr:mega:cpu=atmega2560 \
 
 The [build utility](../tools/compile_firmware.py) records logs, source hashes and HEX hashes without opening a port or uploading firmware.
 
-## Candidate behavior
+## Installed firmware behavior
 
 | Change | Result |
 | --- | --- |
@@ -34,14 +34,21 @@ The [build utility](../tools/compile_firmware.py) records logs, source hashes an
 | Foreground stall | Independent Timer2 forces heater off and disables nozzle drive after approximately one second without loop progress. The trip is latched until a valid explicit RESET. |
 | Startup | Outputs off, shared SPI devices deselected, 500 ms before SPI, three bounded chip/IP/MAC checks. Later reinitialization requires inactive actuators. |
 
-Electrical noise rejection, repeated physical cold starts and a 215±3°C hold remain hardware acceptance items, not claims established by compilation.
+The bed command-silence test passed on this revision: after nine seconds without a command, target and duty were zero with `STOP_REASON=lease`, and later STATUS did not restore heating. The revision-2 communication run failed at 6.0853 seconds after a nozzle transaction reset (`ConnectionResetError 104`); the bed replied in the same cycle. Both outputs were confirmed zero after cleanup. The 215°C nozzle test was not started. Electrical noise rejection, repeated physical cold starts, ten-minute communication stability and a 215±3°C hold remain unverified hardware acceptance items.
 
 ## Console
 
-The console needs no ROS Master. This branch's parser accepts both previous replies and candidate diagnostic fields. The old installed parser treats everything after STATE as state text, so use this candidate console with candidate firmware, or deploy the matching Python update as part of the approved installation. Do not upload only the sketches and continue using the old parser. Read-only launch from the repository root:
+The console needs no ROS Master. This branch's parser accepts both previous replies and the added diagnostic fields. The old parser treated everything after STATE as state text; the matching parser is now installed and hash-verified in the active Ubuntu package. Do not use an older Python parser with these boards. Do not open a second console while a hardware acceptance phase is running. Read-only launch from the repository root:
 
 ```bash
 python3 kmriiwa_thermal_demo/scripts/thermal_demo.py --read-only
+```
+
+Current matching Ubuntu console:
+
+```bash
+cd /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo
+python3 scripts/thermal_demo.py --read-only
 ```
 
 Omit `--read-only` for the default Ethernet control session. `--config PATH` and `--usb` remain read-only unless `--control` is explicit. Opening USB can reset the Arduino; connect only with equipment stopped.
@@ -50,7 +57,7 @@ Omit `--read-only` for the default Ethernet control session. `--config PATH` and
 | --- | --- |
 | `status all` | Read temperatures, targets, demands and diagnostics. |
 | `watch all` | Read every second; Ctrl+C returns to the prompt. |
-| `temp bed 40` | Set a 40°C bed target. With candidate firmware, continue watch/other valid commands within eight seconds. |
+| `temp bed 40` | Set a 40°C bed target. Continue watch/other valid commands within eight seconds. |
 | `temp nozzle 215` | Set nozzle temperature within the configured 230°C limit. |
 | `fan nozzle 35` | Command 35% fan PWM; this is not measured fan RPM. |
 | `feed nozzle 1.5` | Continuous feed while the console renews the 1.5-second manual lease. |
@@ -65,7 +72,7 @@ Nozzle LEASE indicates support for its manual-feed lease. Bed LEASE indicates a 
 
 ## Addresses and protocol
 
-Endpoints remain nozzle `192.168.1.10:8888` / `de:ad:be:ef:be:10`, bed `192.168.1.11:8888` / `de:ad:be:ef:be:11`. Existing Ubuntu uses `192.168.1.2/24`; this review does not alter network configuration.
+Endpoints remain nozzle `192.168.1.10:8888` / `de:ad:be:ef:be:10`, bed `192.168.1.11:8888` / `de:ad:be:ef:be:11`. Existing Ubuntu uses `192.168.1.2/24`; this firmware update does not alter network configuration.
 
 Existing valid commands/replies remain compatible. New fields follow the original STATE value. The Python parser also preserves old multiword error states.
 

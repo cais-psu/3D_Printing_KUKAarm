@@ -1,17 +1,41 @@
 # Firmware review and acceptance — 2026-12-04
 
-**Review candidate only. No board was reset, backed up, uploaded, heated or fed for this update. Matteo reviews the code/diff before an upload.**
+**Approved revision `117fef51761607cdc6549ce0304adc2e8ed67e03` is installed on both boards and both avrdude writes verified. Hardware acceptance is incomplete: the bed lease passed, but the revision-2 communication run failed. Heating to 215°C was not started. No feed or robot commands were sent.**
+
+## Deployment and hardware results
+
+| Item | Result as of 2026-12-04 |
+| --- | --- |
+| Pre-upload backup | Original flash and EEPROM read and verified for both boards; SHA-verified copies retained on Ubuntu and Mac. The existing Windows backup was not accessed or replaced. |
+| Revision 1 (`4f17d79`) | Both uploads verified. Bed lease test passed. Communication test failed at 9.651 seconds; the observed bed transaction reset at 9.613456 seconds. |
+| Revision 2 (`117fef5`) | Both uploads verified; both boards replied to STATUS and NETSTATUS with expected IP/MAC. |
+| Revision-2 bed lease | Passed: no command for 9.017 seconds, then SET/DUTY zero and `STOP_REASON=lease`. A later STATUS did not restart heating. This observes the state after silence, not the exact transition instant. |
+| Revision-2 communication | Failed at 6.0853 seconds. The nozzle reset was recorded at elapsed 6.051787 seconds, with request latency 0.000869 seconds (`ConnectionResetError 104`); the bed replied in the same cycle. Nozzle OFF/STATUS and bed OFF/STATUS immediately confirmed zero outputs. No ten-minute pass is claimed. |
+| 215°C nozzle hold | Not started after the communication failure. |
+| Three physical enclosure cold starts | Pending. USB/bootloader resets are not cold-start evidence. |
+| Feed, E-steps and robot motion | Not performed during this acceptance. |
+
+Revision 2 changes only the socket-state handling: it reads socket state again after command completion and allows a bounded wait for asynchronous LISTEN completion. It does not change temperature thresholds or feed behavior. Software regression evidence for this race does not establish the cause of the remaining physical resets; no useful packet capture was obtained.
+
+The matching Python parser and source package have been synchronized to `/home/yfl/CAIS_WS/src/kmriiwa_thermal_demo`; all 31 managed files were SHA256/mode-verified. Desktop commands are published separately after synchronization.
+
+Original flash/EEPROM backup directories:
+
+- Ubuntu: `/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/before_upload_backup_1718658345733825583`
+- Mac: `/Users/yifeili/Documents/ChatGPT/KUKA/work/firmware_fixes_20261204/hardware_backups/before_upload_backup_1718658345733825583`
+
+Known verified revision-1 HEX files are also retained. No new full flash/EEPROM dump of revision 1 was made before revision 2; the original full backups remain the recovery baseline.
 
 ## Baseline
 
-The branch has a separate baseline commit followed by the fix commit. It starts from the nozzle source containing `* Ethernet attempt=...` and `NETSTATUS`.
+The branch preserves baseline commit `bf24fbc`, followed by the first fixes in `4f17d79` and the socket-state follow-up in `117fef5`. It starts from the nozzle source containing `* Ethernet attempt=...` and `NETSTATUS`.
 
 | Source | Baseline SHA-256 |
 | --- | --- |
 | Nozzle, last verified deployed source | `f0b5b87ef5a52d156364ae495ea55f2ac75733c470e0f782b288120442a87002` |
 | Bed, locally retained source | `244251352b99f4aa81c8e24727d8807578bd05d78cb7f8bf1622932d7a79c012` |
 
-The nozzle baseline matches current Mac and Ubuntu source files. Its previously verified uploaded application HEX hash was `2925c92edad4b90da4ee5b0972fe6ded1bca063869cea42322242b739362e45e`. This is a recorded upload, not a new readback of today's flash. The bed source has no newly obtained flash-to-source proof. Preserve the existing `C:\Thesis\firmware_backup`; that Windows location was not accessed from this Mac. Make fresh flash/EEPROM backups before an approved upload.
+The nozzle baseline matched the pre-update Mac and Ubuntu source files. Its previously recorded application HEX hash was `2925c92edad4b90da4ee5b0972fe6ded1bca063869cea42322242b739362e45e`; that historical upload record is distinct from the fresh full-memory backups made before these uploads. The bed baseline source has no newly established flash-to-source proof. Preserve the existing `C:\Thesis\firmware_backup`; that Windows location was not accessed from this Mac.
 
 Canonical sketches live under `kmriiwa_thermal_demo/firmware/{extruder_node,bed_node}`. Top-level `.ino` files are matching copies. `python3 tools/sync_firmware_copies.py` checks equality; `--write` refreshes those copies from canonical source.
 
@@ -45,9 +69,11 @@ Timer2 independently monitors approximately one second of foreground progress. A
 
 Outputs are inactive first. Shared SPI selects are deselected, followed by 500 ms before first SPI access. Three bounded initialization attempts verify W5100 register behavior and fresh IP/MAC readback. Startup diagnostics and NETSTATUS fields are retained. Ten-second later retries require inactive actuators. A physical power/SPI problem can still prevent initialization; repeated enclosure cold starts remain a hardware acceptance item.
 
-## Build and offline validation
+## Completed build and offline validation
 
 Validated environment: Arduino CLI 1.6.0, AVR core 1.8.6, Linux AVR-GCC 7.3.0, Adafruit MAX31865 1.6.2 and BusIO 1.17.4. The transport does not call the stock Ethernet socket functions. The existing Linux compiler was used because the downloaded macOS AVR compiler is Intel-only; no Rosetta installation was performed.
+
+These steps were completed before the approved uploads. They are reproducibility commands, not instructions to repeat software testing before the current hardware acceptance. No further offline test or compile run is requested by the operator.
 
 From the repository root, with Arduino CLI installed:
 
@@ -65,16 +91,21 @@ Both real Mega 2560 builds passed:
 
 | Controller | Flash | Static RAM |
 | --- | ---: | ---: |
-| Bed | 16,864 B | 2,031 B |
-| Nozzle | 26,214 B | 2,883 B |
+| Bed, revision 2 | 16,838 B | 2,031 B |
+| Nozzle, revision 2 | 26,192 B | 2,883 B |
+
+Verified revision-2 application HEX SHA-256 values:
+
+- Bed: `3ebb7779b985ebdcabf86cbe3f468de2928ba0a99f54ddb28baddf4c35de76d9`
+- Nozzle: `36837e10b1f974f1fbb84d57ac98b1259ad5964ef8f0d4099acaf029907b57a4`
 
 Each build has four unused-parameter warnings from AVR core `new.cpp`; none originate in the sketches or KukaThermal. Host tests exercise actual production code with fake peripherals: RTD thresholds/history, held-sample PID behavior, freshness/feed recovery, heater window, runaway, socket deadlines/reclamation/ring wrap, bed lease and the independent latched guard. Parser tests cover legacy replies, new suffix fields and malformed fields. These do not establish physical SPI timing, electrical noise immunity or printed-part quality.
 
-## After approval: backup and acceptance
+## Backup procedure for future uploads
 
-Run this section only after code review approval and the operator confirms equipment is stopped. Source review, compile and desktop publication do not replace the active Ubuntu package or upload anything.
+The original backups and current uploads are complete. The following procedure is retained for a future approved firmware change; do not run it during a hardware test. Reading flash resets the board. Source synchronization or desktop publication alone does not upload firmware.
 
-Install/use the matching candidate Python parser together with candidate firmware. The old active parser treats trailing fields as STATE text. The candidate parser accepts old and new replies, so it can be prepared before uploading. During review the matching candidate console resides under the isolated review workspace; the live package is deliberately unchanged.
+Install/use the matching Python parser together with this firmware. The former parser treated trailing fields as STATE text. The new parser accepts old and new replies and is now installed in the active Ubuntu package.
 
 Use stable board identifiers, not ttyACM numbering. Recorded serials: nozzle `14531303534351115142`, bed `03536373332351909341`. Confirm these still identify the intended boards. Reading flash also resets the Mega. Preserve flash/EEPROM backups and hashes outside Git. Example nozzle backup with the existing Ubuntu toolchain:
 
@@ -91,9 +122,13 @@ nozzle_port=/dev/serial/by-id/usb-Arduino__www.arduino.cc__0042_1453130353435111
 sha256sum "$backup_dir/nozzle.flash.hex" "$backup_dir/nozzle.eeprom.hex"
 ```
 
-Repeat with the confirmed bed identifier and bed filenames. Stop if a backup fails. Actual upload commands belong to the post-approval handoff after identities and backups are verified.
+Repeat with the confirmed bed identifier and bed filenames. Stop if a backup fails. Any future upload needs its own approved revision and verified board identity.
 
-Acceptance follows Matteo's requested order:
+## Remaining hardware acceptance
+
+The failed revision-2 communication run is the current blocker. Preserve its logs and confirm both outputs are zero. Do not treat source synchronization, software checks or the prior bed lease pass as clearance for the unperformed 215°C test.
+
+The complete requested acceptance criteria remain:
 
 1. **Cold start:** enclosure power off for 30 seconds, power on without pressing reset. Both boards must ping and reply STATUS within ten seconds. Repeat three times and record elapsed time, startup diagnostics and IP/MAC.
 2. **Bed timeout:** send SET 40 once, then no command for nine seconds. All consoles and STATUS pollers must remain silent. The next STATUS must show SET/DUTY zero and STOP_REASON=lease. A later STATUS must not reheat. Its own renewal can make LEASE read 1.

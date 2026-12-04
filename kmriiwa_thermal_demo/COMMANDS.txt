@@ -1,69 +1,86 @@
-Firmware fixes — review candidate, 2026-12-04
+KUKA thermal controls — installed firmware and current test status, 2026-12-04
 
-These sources and images have NOT been uploaded to the Arduino boards.
-Matteo reviews the PR/diff first. Back up installed firmware before any
-approved upload. Acceptance involving heat/feed/cold starts follows approval.
+Installed on both boards: 117fef51761607cdc6549ce0304adc2e8ed67e03.
+Both avrdude uploads verified. Original flash/EEPROM backups are retained.
+No ROS Master is needed for this Python thermal console.
 
-Isolated candidate (active Ubuntu package is unchanged):
-/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/review_workspace/src/kmriiwa_thermal_demo
+CURRENT BLOCKER
+The bed lease test passed: after nine seconds without commands, target/duty
+were zero and STOP_REASON=lease. A later STATUS did not restart heating.
+The revision-2 network run failed after 6.0853 seconds: the nozzle transaction
+reset (ConnectionResetError 104); the bed replied in the same cycle.
+Both boards were confirmed at zero output after cleanup.
+The 215 C nozzle test was NOT started. Ten-minute network acceptance and
+three enclosure cold starts remain pending. No feed or robot test was sent.
 
-Read the complete review and acceptance guide:
+Do not start heating or feeding from this sheet while that communication
+failure remains unresolved. Do not open a second console during acceptance.
 
-```bash
-less /home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/review_workspace/src/kmriiwa_thermal_demo/docs/FIRMWARE_REVIEW_20261204.md
-```
-
-Compile only, using the prepared Ubuntu toolchain:
-
-```bash
-thermal_review=/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204
-thermal_package="$thermal_review/review_workspace/src/kmriiwa_thermal_demo"
-thermal_cli="$thermal_review/toolchain/bin/arduino-cli"
-thermal_config="$thermal_review/toolchain/arduino-cli.yaml"
-thermal_compiler=/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_demo/ethernet_repair_20261118/tooling/arduino-1.8.19/hardware/tools/avr/bin/
-"$thermal_cli" --config-file "$thermal_config" compile \
-  --fqbn arduino:avr:mega:cpu=atmega2560 \
-  --build-property "compiler.path=$thermal_compiler" \
-  --libraries "$thermal_package/firmware/libraries" \
-  --build-path "$thermal_review/toolchain/build/bed" \
-  --output-dir "$thermal_review/toolchain/artifacts/bed" \
-  "$thermal_package/firmware/bed_node"
-"$thermal_cli" --config-file "$thermal_config" compile \
-  --fqbn arduino:avr:mega:cpu=atmega2560 \
-  --build-property "compiler.path=$thermal_compiler" \
-  --libraries "$thermal_package/firmware/libraries" \
-  --build-path "$thermal_review/toolchain/build/extruder" \
-  --output-dir "$thermal_review/toolchain/artifacts/extruder" \
-  "$thermal_package/firmware/extruder_node"
-```
-
-No upload command is included in this desktop sheet.
-
-The active console still starts from its original location:
+READ STATUS
+The matching source/parser has been synchronized and SHA256-verified in the
+active package. No ROS Master is needed.
 
 ```bash
 cd /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo
 python3 scripts/thermal_demo.py --read-only
 ```
 
-After approved installation, STATUS itself renews the new bed command lease.
-Use the matching candidate console with candidate firmware; the old active
-parser does not understand appended fields. From the review package above:
+At the thermal prompt:
+
+```text
+status all
+status nozzle
+watch all
+```
+
+Ctrl+C leaves watch and returns to the thermal prompt. Use quit to exit.
+Read-only mode blocks temperature, fan and feed changes. STATUS still renews
+the bed's eight-second command lease, but never restores an expired target.
+
+The matching isolated console is also available here:
 
 ```bash
 cd /home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/review_workspace/src/kmriiwa_thermal_demo
 python3 scripts/thermal_demo.py --read-only
 ```
 
-For normal heating use watch bed/watch all. To test timeout, send SET 40 once,
-then remain completely silent for nine seconds before STATUS. Close all other
-pollers for that silence test. A later STATUS must not restore heating.
+STOP OUTPUTS, IF NEEDED
+After any acceptance process has finished, start the control console:
 
-Candidate nozzle: cleared/discarded isolated faults count in RTDFILT. Three
-consecutive faults or four within five seconds latch STATE=rtd_fault,
-SET=0/PWM=0/STOP_REASON=rtd. Existing feed freshness/gate/manual lease remain.
-D11 uses a one-second heater window; D12 fan PWM is unchanged. Demand above
-80% for 20 seconds with less than 2 C rise stops heat. Timer2 independently
-latches outputs off if the foreground stalls for approximately one second.
+```bash
+cd /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo
+python3 scripts/thermal_demo.py
+```
 
-Account creation and smartPAD IP work are deferred at the user's request.
+At the thermal prompt:
+
+```text
+feed nozzle 0
+off all
+status all
+quit
+```
+
+Verify nozzle SET=0/PWM=0/ACTIVE=0 and bed SET=0/DUTY=0.
+OFF stops nozzle manual feed and heating but does not make an active external
+analog-feed gate safe at an already hot nozzle. Keep that external gate off.
+If commands cannot be delivered, the onsite operator must use the physical
+means to stop heater/drive power. Do not wait for a console acknowledgment.
+
+DIAGNOSTICS
+Nozzle: RTDERR counts confirmed fault episodes; RTDFILT counts discarded,
+unconfirmed faulted samples. STOP_REASON and PAUSE explain feed stops/pauses.
+Bed: LEASE indicates a recent accepted command; STOP_REASON=lease records
+expiry even if the latest STATUS has renewed LEASE to 1.
+Three consecutive RTD faults or four within five seconds latch heat off.
+Nozzle temperature/freshness, external-gate and manual-feed lease protections
+remain active. Maximum configured targets remain nozzle 230 C / bed 60 C.
+
+Full version history, backup paths and remaining acceptance criteria:
+
+```bash
+less /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo/docs/FIRMWARE_REVIEW_20261204.md
+less /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo/docs/HARDWARE_RESULTS_20261204.md
+```
+
+Account creation and smartPAD IP work remain deferred.
