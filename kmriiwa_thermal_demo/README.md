@@ -84,3 +84,5 @@ T=14.4 SET=0.0 DUTY=0 STATE=ok LEASE=1 STOP_REASON=lease
 ```
 
 NETSTATUS retains its `* NET` prefix, uptime, readiness, retry count, cached chip classification, fresh IP/MAC and expected IP fields. Original W5100 LINK can legitimately report unknown; use a fresh application reply to check connectivity.
+
+For the explicitly requested onsite bed-only diagnostic, use [bed reset and supervised 40 C commands](docs/BED_40C_CHECK_EN.md). This leaves all firmware protections enabled and does not change the nozzle firmware.
