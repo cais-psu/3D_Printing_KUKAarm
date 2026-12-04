@@ -1,6 +1,6 @@
 # Hardware results — December 4, 2026
 
-The operator approved flashing revision `117fef51761607cdc6549ce0304adc2e8ed67e03` and direct hardware testing. Both boards now contain that revision. No further offline tests or compilation were run after this approval.
+This report records the earlier physical acceptance phase for revision `117fef51761607cdc6549ce0304adc2e8ed67e03`, when both boards contained that revision. No further offline tests or compilation were run during that acceptance phase. The nozzle was later updated to `f18231961aa268eea1ab5719c651f16051aa7425`; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. The later nozzle upload is recorded separately in [the RTD threshold and upload note](RTD_5_IN_3S_20261204.md); it does not change the earlier results below.
 
 **Communication acceptance failed. The 215°C test was not started.**
 

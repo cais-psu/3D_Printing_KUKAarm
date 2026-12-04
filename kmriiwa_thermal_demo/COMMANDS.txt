@@ -1,14 +1,16 @@
 KUKA thermal controls — installed firmware and current test status, 2026-12-04
 
-Installed on both boards: 117fef51761607cdc6549ce0304adc2e8ed67e03.
-Both avrdude uploads verified. Original flash/EEPROM backups are retained.
+Installed nozzle: f18231961aa268eea1ab5719c651f16051aa7425.
+Installed bed: 117fef51761607cdc6549ce0304adc2e8ed67e03.
+Both installed images passed avrdude verification. Backups are retained.
 No ROS Master is needed for this Python thermal console.
 
-PENDING NOZZLE SOURCE UPDATE
-The source now confirms an RTD fault on the fifth faulty conversion within a
-rolling three-second window. It has NOT been uploaded to the nozzle board.
-The installed revision above still uses its earlier 3-consecutive / 4-in-5s rule.
-The changed nozzle image compiled once successfully; no offline tests ran.
+INSTALLED NOZZLE UPDATE
+The fifth faulty conversion within a rolling three-second window confirms
+an RTD fault. The approved nozzle image was uploaded and readback-verified.
+Post-boot STATE=ok; SET/PWM/GATE/FEED/ACTIVE were all zero.
+No additional tests or compilation, heating, feed or robot motion were started
+during this upload. The earlier one-time nozzle compile had passed.
 Single faults still pause continuous feed immediately; failure to recover a
 valid sample within 500 ms can end feed as sensor_stale before five faults.
 No automatic RESET or automatic restart is enabled.
@@ -81,8 +83,8 @@ Nozzle: RTDERR counts confirmed fault episodes; RTDFILT counts discarded,
 unconfirmed faulted samples. STOP_REASON and PAUSE explain feed stops/pauses.
 Bed: LEASE indicates a recent accepted command; STOP_REASON=lease records
 expiry even if the latest STATUS has renewed LEASE to 1.
-Pending source: five RTD faults within three seconds latch heat off.
-This source rule takes effect only after the approved nozzle firmware upload.
+Installed nozzle: five RTD faults within three seconds latch heat off.
+The separate three-consecutive-fault trip has been removed.
 Nozzle temperature/freshness, external-gate and manual-feed lease protections
 remain active. Maximum configured targets remain nozzle 230 C / bed 60 C.
 

@@ -1,8 +1,8 @@
 # Firmware review and acceptance — 2026-12-04
 
-**Approved revision `117fef51761607cdc6549ce0304adc2e8ed67e03` is installed on both boards and both avrdude writes verified. Hardware acceptance is incomplete: the bed lease passed, but the revision-2 communication run failed. Heating to 215°C was not started. No feed or robot commands were sent.**
+**The nozzle now runs approved revision `f18231961aa268eea1ab5719c651f16051aa7425`; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. Both installed images passed avrdude verification. Hardware acceptance remains incomplete: the earlier bed lease passed, but the revision-2 communication run failed. No heating, feed or robot commands were sent during the later nozzle upload.**
 
-**Later source change awaiting upload:** the RTD confirmation threshold is now five faulty conversions within a rolling three-second window, with no separate three-consecutive trip. The installed revision and physical results below predate this threshold change. See [RTD threshold change](RTD_5_IN_3S_20261204.md).
+**Later nozzle update installed:** five faulty conversions within a rolling three-second window confirm an RTD fault, with no separate three-consecutive trip. The 26,268-byte nozzle application passed avrdude readback verification; post-boot STATUS was healthy with all heating/feed outputs zero. Earlier physical acceptance results below predate this threshold update. See [RTD threshold change and upload record](RTD_5_IN_3S_20261204.md).
 
 ## Deployment and hardware results
 
@@ -11,6 +11,7 @@
 | Pre-upload backup | Original flash and EEPROM read and verified for both boards; SHA-verified copies retained on Ubuntu and Mac. The existing Windows backup was not accessed or replaced. |
 | Revision 1 (`4f17d79`) | Both uploads verified. Bed lease test passed. Communication test failed at 9.651 seconds; the observed bed transaction reset at 9.613456 seconds. |
 | Revision 2 (`117fef5`) | Both uploads verified; both boards replied to STATUS and NETSTATUS with expected IP/MAC. |
+| Later nozzle threshold (`f182319`) | Nozzle-only upload/readback verified, 26,268 bytes. Fresh pre-upload nozzle flash/EEPROM backups verified and copied to Mac. Post-boot STATE=ok and all heating/feed outputs zero; no hot/feed test started. |
 | Revision-2 bed lease | Passed: no command for 9.017 seconds, then SET/DUTY zero and `STOP_REASON=lease`. A later STATUS did not restart heating. This observes the state after silence, not the exact transition instant. |
 | Revision-2 communication | Failed at 6.0853 seconds. The nozzle reset was recorded at elapsed 6.051787 seconds, with request latency 0.000869 seconds (`ConnectionResetError 104`); the bed replied in the same cycle. Nozzle OFF/STATUS and bed OFF/STATUS immediately confirmed zero outputs. No ten-minute pass is claimed. |
 | 215°C nozzle hold | Not started after the communication failure. |
@@ -19,7 +20,7 @@
 
 Revision 2 changes only the socket-state handling: it reads socket state again after command completion and allows a bounded wait for asynchronous LISTEN completion. It does not change temperature thresholds or feed behavior. Software regression evidence for this race does not establish the cause of the remaining physical resets; no useful packet capture was obtained.
 
-The matching Python parser and source package have been synchronized to `/home/yfl/CAIS_WS/src/kmriiwa_thermal_demo`; all 31 managed files were SHA256/mode-verified. Desktop commands are published separately after synchronization.
+The matching Python parser and source package have been synchronized to `/home/yfl/CAIS_WS/src/kmriiwa_thermal_demo`; all 32 managed files were SHA256/mode-verified. Desktop commands are published separately after synchronization.
 
 Original flash/EEPROM backup directories:
 
@@ -47,7 +48,7 @@ Canonical sketches live under `kmriiwa_thermal_demo/firmware/{extruder_node,bed_
 
 Faulted conversions are cleared and discarded. Stored temperature and valid-sample timestamp do not advance. Before confirmation, PID demand holds, integration freezes, and the first valid recovery sample avoids a derivative kick. An old temperature is never stamped as fresh.
 
-Three consecutive faulty samples, or the fourth faulty sample within five seconds, latch `STATE=rtd_fault`, zero target/output and set `STOP_REASON=rtd`. A valid sample clears the consecutive run but not the rolling fault history. Each confirmed episode increments `RTDERR` once. Prior unconfirmed samples increment `RTDFILT`; the confirming sample belongs to RTDERR. Both keep cumulative totals and their last relevant fault code until power cycling. RESET clears the latch/history, not the totals.
+The installed nozzle now latches `STATE=rtd_fault`, zeroes target/output and sets `STOP_REASON=rtd` on the fifth faulty conversion within a rolling three-second window. The former independent three-consecutive trip has been removed. A valid sample clears PID recovery tracking but not the rolling fault history. Each confirmed episode increments `RTDERR` once. Prior unconfirmed samples increment `RTDFILT`; the confirming sample belongs to RTDERR. Both keep cumulative totals and their last relevant fault code until power cycling. RESET clears the latch/history, not the totals.
 
 Continuous feed still pauses on the first invalid sample. Resuming needs a fresh valid reading within 500 ms, measured and target temperature at least 170°C, inactive external gate and an unexpired manual-feed lease. A terminal stop requires a new feed command. Timed feed stops on its first invalid sample; external analog feed remains inhibited on invalid samples. Range, temperature-jump and overtemperature protection remain.
 

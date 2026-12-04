@@ -9,7 +9,7 @@ This repository contains the heater and filament feed controls for a robotic add
 | [Thermal console](kmriiwa_thermal_demo/README.md) | Ubuntu commands for temperatures, heater output, fan PWM, and filament feed. The console runs directly with Python 3. |
 | [KMR iiwa circle demo](kmriiwa_circle_demo/README.md) | Offline path generation and ROS Noetic/MoveIt planning for a three-layer arm dry run. |
 
-On the `firmware-fixes` branch, both top-level sketches are convenience copies of the canonical files under `kmriiwa_thermal_demo/firmware`. See the [firmware review and acceptance guide](kmriiwa_thermal_demo/docs/FIRMWARE_REVIEW_20261204.md) for the preserved baseline, RTD filtering, slow heater control, bed lease and bounded W5100 transport. Both controllers now run revision `117fef51761607cdc6549ce0304adc2e8ed67e03`, uploaded after approval and verified by avrdude. Hardware acceptance is in progress.
+On the `firmware-fixes` branch, both top-level sketches are convenience copies of the canonical files under `kmriiwa_thermal_demo/firmware`. See the [firmware review and acceptance guide](kmriiwa_thermal_demo/docs/FIRMWARE_REVIEW_20261204.md) for the preserved baseline, RTD filtering, slow heater control, bed lease and bounded W5100 transport. The nozzle now runs approved revision `f18231961aa268eea1ab5719c651f16051aa7425`; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. Both installed images passed avrdude verification. Hardware acceptance is incomplete.
 
 ## Start here
 
@@ -30,4 +30,4 @@ At the prompt, use `status all` to check the two boards and `status nozzle` to s
 
 The added packages include their own BSD 3-Clause notices. The nozzle update builds on the repository’s [original Arduino implementation](https://github.com/cais-psu/3D_Printing_KUKAarm/commit/0933da52dc42983a0212b5a4731fdb199820c6cf).
 
-The later [RTD threshold source update](kmriiwa_thermal_demo/docs/RTD_5_IN_3S_20261204.md) changes confirmation to five faults in a rolling three-second window. It is separate from the installed revision and awaits nozzle firmware upload.
+The later [RTD threshold source update](kmriiwa_thermal_demo/docs/RTD_5_IN_3S_20261204.md) changes confirmation to five faults in a rolling three-second window. The approved nozzle update has been uploaded and readback-verified. No heating, feed or robot motion was started during that upload.
