@@ -1,136 +1,69 @@
-Heated bed and nozzle control
+Firmware fixes — review candidate, 2026-12-04
 
-1. Start Ethernet control in the Ubuntu terminal at the equipment.
+These sources and images have NOT been uploaded to the Arduino boards.
+Matteo reviews the PR/diff first. Back up installed firmware before any
+approved upload. Acceptance involving heat/feed/cold starts follows approval.
+
+Isolated candidate (active Ubuntu package is unchanged):
+/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/review_workspace/src/kmriiwa_thermal_demo
+
+Read the complete review and acceptance guide:
+
+```bash
+less /home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/review_workspace/src/kmriiwa_thermal_demo/docs/FIRMWARE_REVIEW_20261204.md
+```
+
+Compile only, using the prepared Ubuntu toolchain:
+
+```bash
+thermal_review=/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204
+thermal_package="$thermal_review/review_workspace/src/kmriiwa_thermal_demo"
+thermal_cli="$thermal_review/toolchain/bin/arduino-cli"
+thermal_config="$thermal_review/toolchain/arduino-cli.yaml"
+thermal_compiler=/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_demo/ethernet_repair_20261118/tooling/arduino-1.8.19/hardware/tools/avr/bin/
+"$thermal_cli" --config-file "$thermal_config" compile \
+  --fqbn arduino:avr:mega:cpu=atmega2560 \
+  --build-property "compiler.path=$thermal_compiler" \
+  --libraries "$thermal_package/firmware/libraries" \
+  --build-path "$thermal_review/toolchain/build/bed" \
+  --output-dir "$thermal_review/toolchain/artifacts/bed" \
+  "$thermal_package/firmware/bed_node"
+"$thermal_cli" --config-file "$thermal_config" compile \
+  --fqbn arduino:avr:mega:cpu=atmega2560 \
+  --build-property "compiler.path=$thermal_compiler" \
+  --libraries "$thermal_package/firmware/libraries" \
+  --build-path "$thermal_review/toolchain/build/extruder" \
+  --output-dir "$thermal_review/toolchain/artifacts/extruder" \
+  "$thermal_package/firmware/extruder_node"
+```
+
+No upload command is included in this desktop sheet.
+
+The active console still starts from its original location:
 
 ```bash
 cd /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo
-python3 scripts/thermal_demo.py
-```
-
-The program reads status on startup. Enter the commands you need one at a time at its prompt. Before heating the nozzle, check the RTD wiring and temperature feedback, disable the external filament feed gate, and confirm that status nozzle reports the gate as 0.
-
-```text
-devices
-status all
-temp bed 40
-temp nozzle 130
-fan nozzle 35
-```
-
-The default Ethernet limits are 60 °C for the bed and 230 °C for the nozzle. Verify the installed hotend's temperature rating before choosing a target. If a command times out, read status before retrying it. Use watch all for continuous readings and press Ctrl+C to return to the prompt.
-
-2. Turn off the heaters and verify that their targets and heater outputs read zero before quitting. The fan keeps its setting. If shutdown cannot be confirmed, check the heater at the equipment.
-
-```text
-off all
-status all
-quit
-```
-
-3. Ethernet setup if needed. Connect Ubuntu and the Arduino boards to the same switch. Check the Ubuntu interface.
-
-```bash
-ip -br -4 addr show dev enp111s0
-```
-
-If the interface is missing 192.168.1.2/24, add it alongside the existing Mac synchronization address. The extra address may disappear after a restart or reconnect.
-
-```bash
-sudo ip addr add 192.168.1.2/24 dev enp111s0
-```
-
-4. Other connection modes. Run one from the package directory. For --config PATH, substitute the path to your configuration file. Add --control to --usb or --config PATH to enable adjustments.
-
-```bash
 python3 scripts/thermal_demo.py --read-only
 ```
 
-```bash
-python3 scripts/thermal_demo.py --usb
-```
+After approved installation, STATUS itself renews the new bed command lease.
+Use the matching candidate console with candidate firmware; the old active
+parser does not understand appended fields. From the review package above:
 
 ```bash
-python3 scripts/thermal_demo.py --config PATH
+cd /home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/review_workspace/src/kmriiwa_thermal_demo
+python3 scripts/thermal_demo.py --read-only
 ```
 
-5. Install the nozzle firmware with Ethernet startup checks and RTD feed protection.
+For normal heating use watch bed/watch all. To test timeout, send SET 40 once,
+then remain completely silent for nine seconds before STATUS. Close all other
+pollers for that silence test. A later STATUS must not restore heating.
 
-Confirm zero heater targets and output, turn off the external feed gate, and close the thermal console. Connect the nozzle Arduino Mega 2560 to Ubuntu by USB. The command below checks for the previously identified nozzle USB ID before uploading. If the ID is absent, identify the nozzle board before choosing another port.
+Candidate nozzle: cleared/discarded isolated faults count in RTDFILT. Three
+consecutive faults or four within five seconds latch STATE=rtd_fault,
+SET=0/PWM=0/STOP_REASON=rtd. Existing feed freshness/gate/manual lease remain.
+D11 uses a one-second heater window; D12 fan PWM is unchanged. Demand above
+80% for 20 seconds with less than 2 C rise stops heat. Timer2 independently
+latches outputs off if the foreground stalls for approximately one second.
 
-```bash
-nozzle_port=/dev/serial/by-id/usb-Arduino__www.arduino.cc__0042_14531303534351115142-if00
-nozzle_bundle=/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_demo/ethernet_idle_recovery_20261120
-if [ -c "$nozzle_port" ]; then
-  "$nozzle_bundle/avrdude" -C "$nozzle_bundle/avrdude.conf" -p atmega2560 \
-    -c wiring -P "$nozzle_port" -b 115200 -D -U "flash:w:$nozzle_bundle/extruder_node.ino.hex:i"
-else
-  printf '%s\n' 'Nozzle Arduino USB ID not found. Check its cable and port.'
-fi
-```
-
-Reopen Ethernet control and run status nozzle. Confirm that it shows Continuous feed supported. If feed stops unexpectedly, run status nozzle before starting another feed to see Last manual feed stop. The sketch is in the package at firmware/extruder_node/extruder_node.ino.
-
-The firmware now initializes shared-SPI chip selects before Ethernet and the RTD.
-It reports the chip, CS pin levels and actual IP during startup. Expected
-values are CS=10, a detected W5100/W5200/W5500, and IP=192.168.1.10.
-Original W5100 boards can report LINK=unknown with a working cable.
-CHIP=not_detected and IP=0.0.0.0 require checking the Ethernet board model
-and its Mega ICSP/SPI connection. The listening banner appears only after
-chip detection and matching IP readback. A fresh Ethernet STATUS reply is
-the connection check. The normal STATUS fields and RTD/feed rules below
-also apply to this firmware.
-
-For temperature and state readings over the connected USB cable, close
-the Ethernet console and use this read-only command from the package directory.
-Opening the USB serial connection can restart the Mega, so use it with
-heating and filament feed stopped.
-
-```bash
-python3 scripts/thermal_demo.py --usb
-```
-
-At the thermal prompt, enter status nozzle. The current production boot log
-is in the maintenance folder's production_startup.log.
-
-After a failed Ethernet startup, firmware makes one further attempt at
-10-second intervals while heater target/output and filament feed are zero,
-the motor is disabled, and the external gate is inactive. Each attempt is
-followed by a fresh sensor update. Existing thermal aborts remain latched.
-
-NETSTATUS is a read-only firmware command for network diagnosis. Run the
-following block at an Ubuntu shell prompt to read it over Ethernet.
-
-```bash
-python3 - <<'PY'
-import socket
-
-with socket.create_connection(('192.168.1.10', 8888), timeout=2) as connection:
-    connection.settimeout(2)
-    connection.sendall(b'NETSTATUS\n')
-    response = bytearray()
-    while b'\n' not in response and len(response) < 2048:
-        chunk = connection.recv(512)
-        if not chunk:
-            break
-        response.extend(chunk)
-    print(response.decode('ascii').strip())
-PY
-```
-
-UPTIME_MS is time since the last MCU restart. CACHED_CHIP records the chip
-classification from initialization. IP and MAC are fresh register reads.
-READY records listener initialization success, and IDLE_RETRIES counts
-failed-startup recovery attempts. Save these values when investigating a
-later connection loss.
-
-With a verified hotend rating, an inactive external feed gate, and both measured temperature and target at least 170 °C, start continuous feed at 1.5 mm/s. Use zero to stop. The first RTD fault pauses the motor and cuts heater output. The motor can resume only with a valid temperature of at least 170 °C within 500 ms of the first fault, a target of at least 170 °C, an inactive gate, and a live console lease. If the window passes, the motor stays stopped. Five consecutive faults end the feed session with rtd_fault. If a valid reading arrives after 500 ms, the session ends with sensor_stale. After a terminal stop, enter a new feed command to restart.
-
-Heater output stays zero during faulted readings. Ten consecutive RTD faults clear the target and lock out heating until reset. Timed jogs stop on the first RTD fault. For a timed jog, add the duration, for example feed nozzle 1.5 2.
-
-```text
-feed nozzle 1.5
-status nozzle
-feed nozzle 0
-off nozzle
-status nozzle
-```
+Account creation and smartPAD IP work are deferred at the user's request.

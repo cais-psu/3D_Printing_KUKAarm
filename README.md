@@ -9,7 +9,7 @@ This repository contains the heater and filament feed controls for a robotic add
 | [Thermal console](kmriiwa_thermal_demo/README.md) | Ubuntu commands for temperatures, heater output, fan PWM, and filament feed. The console runs directly with Python 3. |
 | [KMR iiwa circle demo](kmriiwa_circle_demo/README.md) | Offline path generation and ROS Noetic/MoveIt planning for a three-layer arm dry run. |
 
-The [original nozzle sketch](extruder_node.ino) is kept for reference to the external gate and analog-rate interface. The updated sketch also accepts feed commands from the console and stops manual feed if the console stops renewing its lease for 1.5 seconds.
+On the `firmware-fixes` branch, both top-level sketches are convenience copies of the canonical files under `kmriiwa_thermal_demo/firmware`. See the [firmware review and acceptance guide](kmriiwa_thermal_demo/docs/FIRMWARE_REVIEW_20261204.md) for the deployed-source baseline, RTD filtering, slow heater control, bed lease and bounded W5100 transport. This candidate has been compiled and tested in software; it has not been uploaded to the equipment.
 
 ## Start here
 
@@ -24,7 +24,7 @@ At the prompt, use `status all` to check the two boards and `status nozzle` to s
 ## What has been verified
 
 - **On the equipment:** Ubuntu received status from both Arduino boards. The operator confirmed sustained motor feed from the console.
-- **In software:** The nozzle firmware compiled for the Arduino Mega 2560. A 20-scenario simulation covered the feed lease, recovery window, RTD shutdown thresholds, and heater output. The circle demo has offline geometry and ROS adapter tests.
-- **Still to verify:** Physical RTD fault recovery, the measured filament feed rate, and execution of the arm path on the robot. A calibrated nozzle tool center point (TCP) and extrusion synchronized to arm motion are needed before a printing trial.
+- **In software:** Both candidate controllers compiled with Arduino CLI for the Mega 2560. Tests exercise the actual thermal/transport code and legacy/new STATUS parsing. See the review guide for the toolchain and results. The circle demo has offline geometry and ROS adapter tests.
+- **Still to verify:** Repeated enclosure cold starts, the eight-second bed lease on hardware, the ten-minute network run and the 215°C nozzle hold. Measured filament feed and synchronized arm/extrusion remain separate milestones. No heating, feed or robot test was started by this update.
 
 The added packages include their own BSD 3-Clause notices. The nozzle update builds on the repository’s [original Arduino implementation](https://github.com/cais-psu/3D_Printing_KUKAarm/commit/0933da52dc42983a0212b5a4731fdb199820c6cf).
