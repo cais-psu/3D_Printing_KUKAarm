@@ -31,6 +31,7 @@
     KEEP <8-hex-token>         renew an active lease with the same token
     STOP            stop manual feed, timed or continuous
     STATUS          one status line
+    NETSTATUS       read current network registers and uptime
     RESET           clear a latched abort
 
   V5 (2026-11-01): heater now driven through a NOYITO PC817 opto into the
@@ -71,6 +72,9 @@ const uint8_t PIN_EN     = 7;
 const uint8_t PIN_MAXCS  = 9;
 const uint8_t PIN_HEATER = 11;
 const uint8_t PIN_FAN    = 12;
+const uint8_t PIN_ETH_CS = 10;
+const uint8_t PIN_SD_CS  = 4;
+const uint8_t PIN_HW_SS  = 53;
 
 // ---------------- extruder ----------------
 // MEASURED 2026-10-18 on the APUS 2, not inherited. Bench method: mark the
@@ -125,6 +129,66 @@ const float I_CLAMP = 120.0;
 byte      MAC[]  = { 0xDE, 0xAD, 0xBE, 0xEF, 0xBE, 0x10 };
 IPAddress IP(192, 168, 1, 10);
 EthernetServer server(8888);
+bool ethernetReady = false;
+uint32_t lastEthernetAttempt = 0;
+uint16_t ethernetIdleRetries = 0;
+
+void initializeEthernet(uint8_t attempts) {
+  // Deselect every shared-SPI device before either library initializes it.
+  // Set the output latch first so changing pin direction cannot select it.
+  const uint8_t selectPins[] = {PIN_MAXCS, PIN_ETH_CS, PIN_SD_CS, PIN_HW_SS};
+  for (uint8_t pin : selectPins) {
+    digitalWrite(pin, HIGH);
+    pinMode(pin, OUTPUT);
+  }
+  SPI.begin();
+  Ethernet.init(PIN_ETH_CS);
+  Serial.print(F("* SPI SS53=")); Serial.print(digitalRead(PIN_HW_SS));
+  Serial.print(F(" ETH10=")); Serial.print(digitalRead(PIN_ETH_CS));
+  Serial.print(F(" SD4=")); Serial.print(digitalRead(PIN_SD_CS));
+  Serial.print(F(" RTD9=")); Serial.println(digitalRead(PIN_MAXCS));
+
+  // Boot uses three attempts. Later calls require verified inactive actuators
+  // and use one attempt, followed by a fresh sensor-loop iteration.
+  for (uint8_t attempt = 1; attempt <= attempts; ++attempt) {
+    lastEthernetAttempt = millis();
+    Ethernet.begin(MAC, IP);
+    const EthernetHardwareStatus hardware = Ethernet.hardwareStatus();
+    const IPAddress actualIP = Ethernet.localIP();
+    uint8_t actualMAC[6] = {};
+    if (hardware != EthernetNoHardware) Ethernet.MACAddress(actualMAC);
+    Serial.print(F("* Ethernet attempt=")); Serial.print(attempt);
+    Serial.print(F(" CS=")); Serial.print(PIN_ETH_CS);
+    Serial.print(F(" CHIP="));
+    switch (hardware) {
+      case EthernetW5100: Serial.print(F("W5100")); break;
+      case EthernetW5200: Serial.print(F("W5200")); break;
+      case EthernetW5500: Serial.print(F("W5500")); break;
+      default: Serial.print(F("not_detected")); break;
+    }
+    Serial.print(F(" IP=")); Serial.print(actualIP);
+    Serial.print(F(" EXPECTED=")); Serial.print(IP);
+    Serial.print(F(" LINK="));
+    const EthernetLinkStatus link = hardware == EthernetNoHardware
+                                   ? Unknown : Ethernet.linkStatus();
+    switch (link) {
+      case LinkON: Serial.println(F("on")); break;
+      case LinkOFF: Serial.println(F("off")); break;
+      default: Serial.println(F("unknown")); break;
+    }
+    // Original W5100 reports Unknown link status even with a working cable.
+    if (hardware != EthernetNoHardware && actualIP == IP &&
+        memcmp(actualMAC, MAC, sizeof(MAC)) == 0) {
+      server.begin();
+      ethernetReady = true;
+      Serial.print(F("listening on ")); Serial.print(actualIP);
+      Serial.println(F(":8888"));
+      return;
+    }
+    if (attempt < attempts) delay(100);
+  }
+  Serial.println(F("* Ethernet unavailable. Check shield ICSP/SPI and CS=10."));
+}
 
 // ---------------- state ----------------
 enum ManualFeedMode : uint8_t { MANUAL_INACTIVE, MANUAL_TIMED, MANUAL_LEASED };
@@ -189,6 +253,61 @@ char ethernetBuf[32];
 uint8_t ethernetLen = 0;
 bool ethernetOverflow = false;
 uint32_t ethernetStarted = 0;
+
+void networkStatusLine(Print &out) {
+  out.print(F("* NET UPTIME_MS=")); out.print(millis());
+  out.print(F(" READY=")); out.print(ethernetReady ? 1 : 0);
+  out.print(F(" IDLE_RETRIES=")); out.print(ethernetIdleRetries);
+  out.print(F(" CACHED_CHIP="));
+  const EthernetHardwareStatus hardware = Ethernet.hardwareStatus();
+  switch (hardware) {
+    case EthernetW5100: out.print(F("W5100")); break;
+    case EthernetW5200: out.print(F("W5200")); break;
+    case EthernetW5500: out.print(F("W5500")); break;
+    default: out.print(F("not_detected")); break;
+  }
+  out.print(F(" IP="));
+  if (hardware == EthernetNoHardware) {
+    out.print(F("unavailable MAC=unavailable"));
+  } else {
+    out.print(Ethernet.localIP());
+    uint8_t actualMAC[6];
+    Ethernet.MACAddress(actualMAC);
+    out.print(F(" MAC="));
+    for (uint8_t index = 0; index < sizeof(actualMAC); ++index) {
+      if (index) out.print(':');
+      if (actualMAC[index] < 16) out.print('0');
+      out.print(actualMAC[index], HEX);
+    }
+  }
+  out.print(F(" EXPECTED=")); out.println(IP);
+}
+
+bool recoverEthernetStartupIfIdle() {
+  // A failed startup has no listener or old sockets to tear down. Perform
+  // one later attempt while actuators are inactive, without a board reset.
+  if (ethernetReady || millis() - lastEthernetAttempt < 10000UL) return false;
+  bool motorIdle;
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    motorIdle = manualMode == MANUAL_INACTIVE && !manualPaused && !stepping &&
+                stepsLeft == 0 && !gateOpen && digitalRead(PIN_GATE) == HIGH;
+  }
+  if (!motorIdle || target != 0.0 || heatPwm != 0 || feedNow != 0.0 ||
+      digitalRead(PIN_HEATER) != LOW || digitalRead(PIN_EN) != HIGH) return false;
+
+  // Detection may block. Invalidate the prior temperature sample and let
+  // the next loop sample the RTD before handling newly queued commands.
+  rtdSampleValid = false;
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    lastGoodRtd = 0;
+  }
+  if (ethernetIdleRetries < 65535) ++ethernetIdleRetries;
+  Serial.println(F("* Ethernet idle startup retry"));
+  initializeEthernet(1);
+  lastPid = millis() - 250UL;
+  networkStatusLine(Serial);
+  return true;
+}
 
 // ---------------- step timer (Timer5, CTC) ----------------
 // NOT Timer1. On the Mega, pins 11 and 12 are OC1A and OC1B. Putting the step
@@ -632,6 +751,7 @@ void handleCommand(char *line, Print &out) {
     if (v > 10 && v < 5000) { stepsPerMM = v; reply(out, "OK"); }
     else reply(out, "ERR out of range");
   }
+  else if (strcmp(line, "NETSTATUS") == 0) networkStatusLine(out);
   else if (strncmp(line, "STATUS", 6) == 0) statusLine(out);
   else if (strncmp(line, "RESET", 5) == 0) {
     stopManualFeed(STOP_RESET);
@@ -665,6 +785,7 @@ void readCommands(Stream &stream, char *buffer, uint8_t &length, bool &overflow)
 }
 
 void serviceEthernet() {
+  if (!ethernetReady) return;
   // Keep partial commands between loop passes without waiting for more bytes.
   if (!ethernetClient) {
     ethernetClient = server.available();
@@ -689,9 +810,6 @@ void setup() {
   pinMode(PIN_HEATER, OUTPUT); analogWrite(PIN_HEATER, 0);
   pinMode(PIN_FAN, OUTPUT);    analogWrite(PIN_FAN, 0);
   pinMode(PIN_GATE, INPUT_PULLUP);   // no external pull-up fitted
-  pinMode(53, OUTPUT);              // required for SPI master mode on the Mega
-  pinMode(10, OUTPUT); digitalWrite(10, HIGH);   // W5100 CS idle high
-  pinMode(4,  OUTPUT); digitalWrite(4,  HIGH);   // shield SD card CS idle high
 
   Serial.begin(115200);
   Serial.println(F("extruder node starting"));
@@ -703,6 +821,8 @@ void setup() {
   Serial.println(F("*****************************************************"));
 #endif
 
+  // Configure the Ethernet device while the RTD and SD chip selects are idle.
+  initializeEthernet(3);
   rtd.begin(MAX31865_2WIRE);
 
   TCCR5A = 0; TCCR5B = 0; TIMSK5 = 0;
@@ -712,10 +832,6 @@ void setup() {
     // A gate held active at boot must release before analog feed can start.
     inhibitAnalogGate = gateOpen;
   }
-
-  Ethernet.begin(MAC, IP);
-  server.begin();
-  Serial.print(F("listening on ")); Serial.print(Ethernet.localIP()); Serial.println(F(":8888"));
 
 #if BENCH_NO_RTD
   tempC = 25.0;                 // fake, keeps the cold-extrude interlock armed
@@ -852,6 +968,8 @@ void loop() {
 
   // --- ethernet ---
   serviceEthernet();
+
+  if (recoverEthernetStartupIfIdle()) return;
 
   if (now - lastReport >= 2000) { lastReport = now; statusLine(Serial); }
 }

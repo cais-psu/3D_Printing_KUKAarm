@@ -1,34 +1,136 @@
-Thermal console quick reference
+Heated bed and nozzle control
 
-Run from the repository root. Start by reading both boards:
+1. Start Ethernet control in the Ubuntu terminal at the equipment.
 
-    python3 kmriiwa_thermal_demo/scripts/thermal_demo.py --read-only
+```bash
+cd /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo
+python3 scripts/thermal_demo.py
+```
 
-At the thermal prompt:
+The program reads status on startup. Enter the commands you need one at a time at its prompt. Before heating the nozzle, check the RTD wiring and temperature feedback, disable the external filament feed gate, and confirm that status nozzle reports the gate as 0.
 
-    devices
-    status all
-    status nozzle
-    quit
+```text
+devices
+status all
+temp bed 40
+temp nozzle 130
+fan nozzle 35
+```
 
-After verifying the boards, open the Ethernet control session:
+The default Ethernet limits are 60 °C for the bed and 230 °C for the nozzle. Verify the installed hotend's temperature rating before choosing a target. If a command times out, read status before retrying it. Use watch all for continuous readings and press Ctrl+C to return to the prompt.
 
-    python3 kmriiwa_thermal_demo/scripts/thermal_demo.py
+2. Turn off the heaters and verify that their targets and heater outputs read zero before quitting. The fan keeps its setting. If shutdown cannot be confirmed, check the heater at the equipment.
 
-Enter commands individually at the thermal prompt. Use a nozzle target
-suitable for the installed hotend and filament. Continuous feed requires
-valid temperature feedback, an inactive external gate, and both the
-measured temperature and target at or above 170 C.
+```text
+off all
+status all
+quit
+```
 
-    status nozzle
-    fan nozzle 35
-    feed nozzle 1.5
-    feed nozzle 0
-    off all
-    status all
-    quit
+3. Ethernet setup if needed. Connect Ubuntu and the Arduino boards to the same switch. Check the Ubuntu interface.
 
-Use `feed nozzle 1.5 2` for a two-second jog. If a feed session stops,
-check the last manual feed stop reason with `status nozzle`.
+```bash
+ip -br -4 addr show dev enp111s0
+```
 
-See README.md in this directory for firmware upload and fault behavior.
+If the interface is missing 192.168.1.2/24, add it alongside the existing Mac synchronization address. The extra address may disappear after a restart or reconnect.
+
+```bash
+sudo ip addr add 192.168.1.2/24 dev enp111s0
+```
+
+4. Other connection modes. Run one from the package directory. For --config PATH, substitute the path to your configuration file. Add --control to --usb or --config PATH to enable adjustments.
+
+```bash
+python3 scripts/thermal_demo.py --read-only
+```
+
+```bash
+python3 scripts/thermal_demo.py --usb
+```
+
+```bash
+python3 scripts/thermal_demo.py --config PATH
+```
+
+5. Install the nozzle firmware with Ethernet startup checks and RTD feed protection.
+
+Confirm zero heater targets and output, turn off the external feed gate, and close the thermal console. Connect the nozzle Arduino Mega 2560 to Ubuntu by USB. The command below checks for the previously identified nozzle USB ID before uploading. If the ID is absent, identify the nozzle board before choosing another port.
+
+```bash
+nozzle_port=/dev/serial/by-id/usb-Arduino__www.arduino.cc__0042_14531303534351115142-if00
+nozzle_bundle=/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_demo/ethernet_idle_recovery_20261120
+if [ -c "$nozzle_port" ]; then
+  "$nozzle_bundle/avrdude" -C "$nozzle_bundle/avrdude.conf" -p atmega2560 \
+    -c wiring -P "$nozzle_port" -b 115200 -D -U "flash:w:$nozzle_bundle/extruder_node.ino.hex:i"
+else
+  printf '%s\n' 'Nozzle Arduino USB ID not found. Check its cable and port.'
+fi
+```
+
+Reopen Ethernet control and run status nozzle. Confirm that it shows Continuous feed supported. If feed stops unexpectedly, run status nozzle before starting another feed to see Last manual feed stop. The sketch is in the package at firmware/extruder_node/extruder_node.ino.
+
+The firmware now initializes shared-SPI chip selects before Ethernet and the RTD.
+It reports the chip, CS pin levels and actual IP during startup. Expected
+values are CS=10, a detected W5100/W5200/W5500, and IP=192.168.1.10.
+Original W5100 boards can report LINK=unknown with a working cable.
+CHIP=not_detected and IP=0.0.0.0 require checking the Ethernet board model
+and its Mega ICSP/SPI connection. The listening banner appears only after
+chip detection and matching IP readback. A fresh Ethernet STATUS reply is
+the connection check. The normal STATUS fields and RTD/feed rules below
+also apply to this firmware.
+
+For temperature and state readings over the connected USB cable, close
+the Ethernet console and use this read-only command from the package directory.
+Opening the USB serial connection can restart the Mega, so use it with
+heating and filament feed stopped.
+
+```bash
+python3 scripts/thermal_demo.py --usb
+```
+
+At the thermal prompt, enter status nozzle. The current production boot log
+is in the maintenance folder's production_startup.log.
+
+After a failed Ethernet startup, firmware makes one further attempt at
+10-second intervals while heater target/output and filament feed are zero,
+the motor is disabled, and the external gate is inactive. Each attempt is
+followed by a fresh sensor update. Existing thermal aborts remain latched.
+
+NETSTATUS is a read-only firmware command for network diagnosis. Run the
+following block at an Ubuntu shell prompt to read it over Ethernet.
+
+```bash
+python3 - <<'PY'
+import socket
+
+with socket.create_connection(('192.168.1.10', 8888), timeout=2) as connection:
+    connection.settimeout(2)
+    connection.sendall(b'NETSTATUS\n')
+    response = bytearray()
+    while b'\n' not in response and len(response) < 2048:
+        chunk = connection.recv(512)
+        if not chunk:
+            break
+        response.extend(chunk)
+    print(response.decode('ascii').strip())
+PY
+```
+
+UPTIME_MS is time since the last MCU restart. CACHED_CHIP records the chip
+classification from initialization. IP and MAC are fresh register reads.
+READY records listener initialization success, and IDLE_RETRIES counts
+failed-startup recovery attempts. Save these values when investigating a
+later connection loss.
+
+With a verified hotend rating, an inactive external feed gate, and both measured temperature and target at least 170 °C, start continuous feed at 1.5 mm/s. Use zero to stop. The first RTD fault pauses the motor and cuts heater output. The motor can resume only with a valid temperature of at least 170 °C within 500 ms of the first fault, a target of at least 170 °C, an inactive gate, and a live console lease. If the window passes, the motor stays stopped. Five consecutive faults end the feed session with rtd_fault. If a valid reading arrives after 500 ms, the session ends with sensor_stale. After a terminal stop, enter a new feed command to restart.
+
+Heater output stays zero during faulted readings. Ten consecutive RTD faults clear the target and lock out heating until reset. Timed jogs stop on the first RTD fault. For a timed jog, add the duration, for example feed nozzle 1.5 2.
+
+```text
+feed nozzle 1.5
+status nozzle
+feed nozzle 0
+off nozzle
+status nozzle
+```

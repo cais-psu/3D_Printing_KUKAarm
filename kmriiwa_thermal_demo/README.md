@@ -1,76 +1,82 @@
-# Heated Bed and Nozzle Control
+# Heated bed and nozzle control
 
-The Python console reads two Arduino controllers and sets heater targets, fan PWM, and filament feed. It runs on Ubuntu with Python 3. Ethernet uses the Python standard library. USB requires `python3-serial`. The ROS workspace is optional.
-
-## Flash the Arduino boards
-
-The sketches target the **Arduino Mega 2560** with a **W5100 Ethernet shield**. The bed uses a 100 kΩ NTC thermistor. The nozzle sketch uses a two-wire PT1000 and a MAX31865 breakout with a 4.3 kΩ reference resistor. The sketch headers list the pin assignments. Confirm that the sensor, heater outputs, independent thermal cutoffs, and external gate match the hardware before energizing the heaters.
-
-1. Install the **Arduino AVR Boards** core and the **Ethernet** and **Adafruit MAX31865 library** libraries in Arduino IDE. Install Adafruit BusIO if prompted.
-2. Set the heater targets to zero, verify zero output, close the thermal console, and turn off the external extrusion gate before uploading.
-3. Open [the updated nozzle sketch](firmware/extruder_node/extruder_node.ino). Select **Arduino Mega or Mega 2560** and the USB port for the nozzle board, then upload. For the bed, copy [bed_node.ino](../bed_node.ino) into a folder named `bed_node`, open the copy in Arduino IDE, and select the bed board's port before uploading.
-4. Close the IDE serial monitor, start the console, and verify that both boards report plausible temperatures and zero heater targets. The updated nozzle reports `Continuous feed supported` in `status nozzle`.
-
-For a build check with Arduino CLI and the same core and libraries installed, run this from `kmriiwa_thermal_demo/`:
+Start the controller from the Ubuntu terminal at the equipment.
 
 ```bash
-arduino-cli compile --fqbn arduino:avr:mega:cpu=atmega2560 firmware/extruder_node
+cd /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo
+python3 scripts/thermal_demo.py
 ```
 
-[Arduino CLI setup](https://arduino.github.io/arduino-cli/latest/getting-started/)
+The default session controls the Ethernet boards in `config/devices.ethernet.json`. Startup reads board status. Enter a command at the prompt to change a heater target or the fan.
 
-## Connect from Ubuntu
+| Command | Use |
+| --- | --- |
+| `devices` | Show configured devices, addresses, and temperature limits. |
+| `status all` | Read measured temperatures, targets, and heater output. Use `status bed` or `status nozzle` to select one board. |
+| `temp bed 40` | Set the heated bed target to 40 °C. |
+| `temp nozzle 130` | Set the nozzle target to 130 °C for a heating check. |
+| `fan nozzle 35` | Set the nozzle fan to 35% PWM. Enter an integer from 0 to 100. |
+| `feed nozzle 1.5` | With the updated nozzle firmware, start continuous feed at 1.5 mm/s. |
+| `feed nozzle 1.5 2` | Run a two-second jog at 1.5 mm/s. |
+| `feed nozzle 0` | Stop manual feed and check the reported rate. |
+| `watch all` | Refresh the status display. Press Ctrl+C to return to the prompt. |
+| `off all` | Turn off the heaters. The fan keeps its current setting. |
+| `quit` | Stop manual jogs and turn off heaters set in this session, then exit. |
+| `help` | Show the available commands. |
 
-The default configuration uses the addresses set by the sketches. Put Ubuntu and both boards on the same Ethernet network. With the defaults below, use a free host address on `192.168.1.0/24`, such as `192.168.1.2/24`. If you change a board address, update the sketch and the console configuration together.
+The default Ethernet configuration limits targets to 60 °C for the bed and 230 °C for the nozzle. Before heating the nozzle, check the RTD wiring and temperature feedback, disable the external filament feed gate, and confirm that `status nozzle` reports the gate as `0`. After an adjustment, check `status` before retrying any command that timed out. When finished, enter `off all`, use `status all` to verify zero targets and heater output, then enter `quit`. If shutdown cannot be confirmed, check the heater at the equipment.
 
-| Device | Default endpoint | Console target limit |
-| --- | --- | --- |
-| `bed` | `tcp://192.168.1.11:8888` | 60 °C |
-| `nozzle` | `tcp://192.168.1.10:8888` | 230 °C |
+For printing temperatures, use the filament manufacturer's recommendation and verify the installed hotend's temperature rating. [Prusa filament material guide](https://help.prusa3d.com/filament-material-guide)
 
-The console target limits come from [devices.ethernet.json](config/devices.ethernet.json). Set limits appropriate for the installed hardware and use the filament manufacturer's temperature guidance.
+## Manual filament feed
 
-Run these commands from the repository root. Start with the read-only console. After verifying the board roles and temperature feedback, use the second command to open a control session.
+The original nozzle firmware uses its external gate and analog input for continuous feed. To use the terminal `feed` command, upload [the updated nozzle sketch](firmware/extruder_node/extruder_node.ino) to the nozzle's Arduino Mega 2560 over USB. Select the nozzle board's port in Arduino IDE and close its serial monitor before starting the thermal console. The sketch uses the Ethernet and Adafruit MAX31865 libraries. Verify zero heater targets and outputs and close the thermal console before uploading.
+
+Restart the console over Ethernet and run `status nozzle`. Look for `Continuous feed supported`. The controller accepts 0.4–10 mm/s. Omit the duration for continuous feed or enter 1–5 seconds for a timed jog. Both modes require an inactive external gate, valid temperature feedback, and a measured nozzle temperature and target of at least 170 °C. The displayed manual feed rate comes from the board. Observe the filament at the equipment to verify travel.
+
+Use `feed nozzle 0` to stop manual feed or `off nozzle` to stop it and turn off heat. The board also stops continuous feed if it goes 1.5 seconds without a keepalive. The first RTD fault pauses continuous feed and sets heater output to zero. The motor resumes only on a fresh, valid reading of at least 170 °C within 500 ms of the first fault, with a target of at least 170 °C, an inactive external gate, and a live console lease. After that window, the motor stays stopped. Five consecutive RTD faults end the feed session with `rtd_fault`. A valid reading that arrives after the window ends the paused session with `sensor_stale`. Timed jogs stop on the first RTD fault.
+
+Heater control resumes only on a valid temperature sample. Ten consecutive RTD faults clear the target and latch the heater off until reset. The external analog feed also stops during invalid RTD readings. It follows the external gate again once a valid sample passes the temperature checks. The RTD fault sample count in `status nozzle` is cumulative. Confirm the hotend rating before heating for a feed test. [Original nozzle firmware](https://github.com/cais-psu/3D_Printing_KUKAarm/blob/0933da52dc42983a0212b5a4731fdb199820c6cf/extruder_node.ino)
+
+Run `status nozzle` to see whether feed is paused. If the session ends unexpectedly, check `Last manual feed stop` before starting another feed.
+
+## Ethernet setup
+
+Connect Ubuntu and the Arduino boards to the same Ethernet switch. The default endpoints are `192.168.1.11:8888` for `bed` and `192.168.1.10:8888` for `nozzle`. Update `endpoint` in the configuration if the boards use other addresses.
+
+For an Ubuntu connection on `enp111s0`, use `ip -br -4 addr show dev enp111s0` to check the interface. If `192.168.1.2/24` is missing, add it alongside the existing Mac synchronization address. The added address may disappear after a restart or reconnect.
 
 ```bash
-python3 kmriiwa_thermal_demo/scripts/thermal_demo.py --read-only
-python3 kmriiwa_thermal_demo/scripts/thermal_demo.py
+sudo ip addr add 192.168.1.2/24 dev enp111s0
 ```
 
-Use `--config PATH` to select an alternate configuration. Custom configurations are read-only unless you add `--control`. For USB, install `python3-serial` and use `--usb` to discover compatible Mega boards. Add `--control` to enable writes. The [serial example](config/devices.example.json) uses placeholder USB IDs and an 80 °C nozzle limit for initial heating checks. Set the correct port IDs and verify the limits for your equipment before use. Opening a serial port can reset the board.
+The nozzle sketch sets shared-SPI chip selects idle before initializing
+Ethernet, then starts the MAX31865. Startup diagnostics print the Mega SS,
+Ethernet, SD and RTD CS levels, detected WIZnet chip, expected IP and actual
+IP readback. The firmware makes up to three startup attempts and starts the
+server after detecting hardware and reading back `192.168.1.10`. The original
+W5100 can legitimately report `LINK=unknown`. Verify connectivity with a
+fresh Ethernet `STATUS` request.
 
-## Console commands
+After a failed startup, the nozzle retries once at 10-second intervals while
+the heater target/output and feed are zero, the driver is disabled, and the
+external gate is inactive. The next RTD/PID sample is forced due after a
+retry. Thermal aborts, RTD counters and feed stop reasons retain their state.
 
-| Command | What it does |
-| --- | --- |
-| `devices` | Shows configured devices, addresses, and target limits. |
-| `status all` | Shows temperatures, targets, heater output, and board state. Use `status nozzle` for feed and RTD details. |
-| `watch all` | Refreshes status each second. Press Ctrl+C to return to the prompt. |
-| `temp bed 40` | Sets the bed target to 40 °C. |
-| `temp nozzle 130` | Sets the nozzle target to 130 °C for a heating check. |
-| `fan nozzle 35` | Sets nozzle fan PWM to 35%. The console displays PWM, with no RPM measurement. |
-| `feed nozzle 1.5` | Requests continuous filament feed at 1.5 mm/s. |
-| `feed nozzle 1.5 2` | Requests a two-second jog at 1.5 mm/s. |
-| `feed nozzle 0` | Stops manual feed and checks the board response. |
-| `off all` | Turns off heating and stops manual feed. The fan keeps its current setting. |
-| `quit` | Stops manual feed and turns off the heaters set in this session before exiting. |
+The read-only firmware command `NETSTATUS` reports MCU uptime, initialization
+readiness, idle retry count, cached chip classification and fresh IP/MAC
+register reads. Its output uses the serial-reader-compatible `* ` prefix.
+See [COMMANDS.txt](COMMANDS.txt) for a raw Ethernet query. This is a firmware
+command, with its own shell example. The regular thermal prompt continues
+to use `status nozzle` for temperature and actuator state.
 
-Manual feed accepts 0.4–10 mm/s, with an optional whole-number duration of 1–5 seconds. It requires an inactive external gate, valid temperature feedback, and a measured nozzle temperature and target of at least 170 °C. The displayed feed rate is the controller's commanded rate. Use a filament travel measurement to verify actual feed. Keep the console open for continuous feed. If the board goes 1.5 seconds without a valid keepalive, it stops manual feed.
+If startup reports `CHIP=not_detected` and `IP=0.0.0.0`, check the shield
+model, its connection to the Mega's central six-pin ICSP/SPI header, and
+Ethernet CS on D10. The compiled maintenance bundle uses Ethernet 2.0.2,
+Adafruit MAX31865 1.6.2 and Adafruit BusIO 1.17.4. Firmware upload commands
+are in [COMMANDS.txt](COMMANDS.txt). Read-only USB status remains available
+with `python3 scripts/thermal_demo.py --usb` when the board is idle.
 
-The nozzle sketch retains the original cell's active-low gate on D18 and analog rate input on A0. The KMR iiwa circle demo does not drive these inputs.
+## Other connection modes
 
-When finished, run `feed nozzle 0`, `off all`, and `status all` to verify zero heater targets and output, then enter `quit`. If a command times out, check the board state before retrying. Check the equipment directly if the console cannot confirm shutdown.
-
-## RTD fault response
-
-| Condition | Firmware response |
-| --- | --- |
-| First reported RTD fault | Immediately pauses continuous manual feed, stops timed jogs, and sets heater PWM to zero. |
-| Fresh valid sample before 500 ms | Resumes continuous feed only if the measured temperature and target are each at least 170 °C, the external gate is off, and the console lease is active. |
-| Valid sample at or after 500 ms | Ends the paused feed session with `sensor_stale`. Starting again requires a new feed command. |
-| Five consecutive RTD faults | Ends the manual feed session with `rtd_fault`. |
-| Ten consecutive RTD faults | Clears the nozzle target and latches heating off until reset. |
-
-Heater output stays at zero during faulted samples. With a valid reading, heater control can resume if the board has not latched an abort. The firmware also checks out-of-range temperatures, sudden temperature jumps, overtemperature, and failure to heat under high output. The external analog feed is inhibited during invalid readings and follows its gate again once temperature feedback passes the checks. Use `status nozzle` to see the cumulative RTD fault count and the last manual feed stop reason. Investigate repeated faults before resetting the controller.
-
-See [COMMANDS.txt](COMMANDS.txt) for a copyable console reference.
+Add `--read-only` to view the default Ethernet boards. `--config PATH` selects a different device configuration and is read-only unless you add `--control`. `--usb` discovers Arduino Mega 2560 boards and is read-only unless you add `--control`. USB uses `python3-serial` at 115200 baud. Opening a serial port can reset an Arduino, so check that the board is idle before connecting.
