@@ -31,3 +31,5 @@ At the prompt, use `status all` to check the two boards and `status nozzle` to s
 The added packages include their own BSD 3-Clause notices. The nozzle update builds on the repository’s [original Arduino implementation](https://github.com/cais-psu/3D_Printing_KUKAarm/commit/0933da52dc42983a0212b5a4731fdb199820c6cf).
 
 The later [RTD threshold source update](kmriiwa_thermal_demo/docs/RTD_5_IN_3S_20261204.md) changes confirmation to five faults in a rolling three-second window. The approved nozzle update has been uploaded and readback-verified. No heating, feed or robot motion was started during that upload.
+
+A later [MAX31865 diagnostic-timing source fix](kmriiwa_thermal_demo/docs/RTD_DIAGNOSTIC_TIMING_20261207.md) retains the wiring checks while allowing input-filter settling. It awaits nozzle upload and onsite validation; installed revision labels above remain unchanged.

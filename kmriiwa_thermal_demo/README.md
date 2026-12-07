@@ -6,6 +6,8 @@ This revision starts from the last verified deployed nozzle source containing `*
 
 **Installed nozzle threshold:** the fifth faulty conversion within a rolling three-second window confirms an RTD fault. The approved image was uploaded and readback-verified. Post-boot STATUS reported STATE=ok with heating/feed outputs zero. Read [the threshold change and upload record](docs/RTD_5_IN_3S_20261204.md). No heating or feed test was started during this upload.
 
+**Pending RTD diagnostic-timing fix:** the source now uses an explicitly settled manual MAX31865 wiring diagnostic instead of the library's implicit fast automatic diagnostic after bias-off. It preserves all fault bits and existing shutdown guards. This source is not flashed; the installed nozzle revision above is unchanged. See [diagnostic timing and validation limits](docs/RTD_DIAGNOSTIC_TIMING_20261207.md).
+
 ## Firmware and build
 
 Canonical sketches: [extruder_node](firmware/extruder_node/extruder_node.ino) and [bed_node](firmware/bed_node/bed_node.ino). Both use the bundled [KukaThermal library](firmware/libraries/KukaThermal). The nozzle also uses Adafruit MAX31865 1.6.2 and Adafruit BusIO 1.17.4. The transport supports **W5100 on Arduino Mega 2560**; it is not a W5500 driver.

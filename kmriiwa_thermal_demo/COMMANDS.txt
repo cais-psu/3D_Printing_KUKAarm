@@ -15,6 +15,23 @@ Single faults still pause continuous feed immediately; failure to recover a
 valid sample within 500 ms can end feed as sensor_stale before five faults.
 No automatic RESET or automatic restart is enabled.
 
+PENDING RTD DIAGNOSTIC TIMING FIX — 2026-12-07
+The candidate source corrects the Adafruit 1.6.2 implicit AUTO fault-cycle call
+following bias-off. It keeps the wiring-fault checks, using explicit manual
+phases with 11 ms bias settling, 11 ms switch-open settling and 1 ms completion.
+Known conversion faults are rejected immediately; no fault bits are ignored.
+The five-fault/three-second threshold, 500 ms freshness/pause limit, temperature,
+runaway, lease, gate and loop-stall protections remain enabled.
+This source compiled successfully once and has NOT been flashed.
+No offline test suite was run. No automatic RESET or feed restart is added.
+Actual filter capacitance is unconfirmed and hot/motor validation is pending.
+
+Read the candidate explanation:
+
+```bash
+less /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo/docs/RTD_DIAGNOSTIC_TIMING_20261207.md
+```
+
 CURRENT BLOCKER
 The bed lease test passed: after nine seconds without commands, target/duty
 were zero and STOP_REASON=lease. A later STATUS did not restart heating.

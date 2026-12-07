@@ -39,6 +39,7 @@
   Isolated MAX31865 faults are cleared and their readings are discarded.
   Five faults within a rolling three-second window latch heat off.
   D11 uses a one-second time-proportional heater window.
+  MAX31865 wiring diagnostics use explicit manual timing with filter settling.
   STATUS reports RTDERR=<count>/<last fault code>, STOP_REASON=<code>,
   and PAUSE=<none|rtd_fault> for the leased manual feed.
 */
@@ -122,6 +123,13 @@ const float    RUNAWAY_RISE = 2.0;
 const uint8_t  RUNAWAY_PWM_MIN = 204;   // strictly greater than 80% demand
 const uint32_t HEATER_WINDOW_MS = 1000;
 const uint16_t RTD_SWITCH_QUIET_MS = 30;
+// Manual fault detection needs >=5 input RC time constants in each phase.
+// 11 ms includes margin for the chip's internal switch-opening delay when
+// the diagnostic RC time constant is <=2 ms. The conversion also retains
+// the Adafruit library's separate input-settling requirements.
+const uint16_t RTD_BIAS_SETTLE_MS = 11;
+const uint16_t RTD_FAULT_SETTLE_MS = 11;
+const uint16_t RTD_FAULT_COMPLETE_MS = 1;
 const uint8_t  RTD_WINDOW_FAULT_LIMIT = 5;
 const uint32_t RTD_FAULT_WINDOW_MS = 3000;
 
@@ -375,6 +383,28 @@ void updateHeaterOutput(uint32_t now) {
 
 bool heaterQuietForRtd(uint32_t now) {
   return !heaterEdgeSeen || now - lastHeaterEdge >= RTD_SWITCH_QUIET_MS;
+}
+
+uint8_t readSettledRtdFaults() {
+  // Adafruit 1.6.2 temperature() switches bias off after its conversion.
+  // readFault() with no argument would immediately run the fast AUTO test.
+  // Preserve conversion faults, then run the complete wiring diagnostic with
+  // settled bias and a manual delay while the FORCE- switch is open.
+  const uint8_t conversionFaults = rtd.readFault(MAX31865_FAULT_NONE);
+  // The library already switched bias off. Reject a known bad conversion
+  // immediately rather than delaying the motor pause for another diagnostic.
+  if (conversionFaults) return conversionFaults;
+  rtd.enableBias(true);
+  delay(RTD_BIAS_SETTLE_MS);
+  rtd.readFault(MAX31865_FAULT_MANUAL_RUN);
+  delay(RTD_FAULT_SETTLE_MS);
+  rtd.readFault(MAX31865_FAULT_MANUAL_FINISH);
+  delay(RTD_FAULT_COMPLETE_MS);
+  // No clearFault() between conversion and diagnosis: neither set of fault
+  // bits may be discarded. MANUAL_RUN/FINISH returning zero is not a pass.
+  const uint8_t faults = conversionFaults | rtd.readFault(MAX31865_FAULT_NONE);
+  rtd.enableBias(false);
+  return faults;
 }
 
 void doAbort(const char *why, FeedStopReason reason) {
@@ -845,8 +875,9 @@ void loop() {
   updateHeaterOutput(now);
 
   // --- temperature + PID at 4 Hz ---
-  // Heater edges occur only in this foreground loop. Waiting here also keeps
-  // the complete RTD conversion free of heater switching, without a delay().
+  // Normal heater edges occur only in this foreground loop, so conversion
+  // and the settled diagnostic share one quiet period. The library conversion
+  // plus bounded diagnostic waits leave interrupts and motor watchdogs active.
   if (now - lastPid >= 250 && heaterQuietForRtd(now)) {
     float dt = (now - lastPid) / 1000.0;
     lastPid = now;
@@ -863,7 +894,8 @@ void loop() {
     stopManualFeed(STOP_INVALID_TEMPERATURE);
 #else
     float t = rtd.temperature(RNOMINAL, RREF);
-    uint8_t fault = rtd.readFault();
+    const uint32_t convertedAt = millis();
+    uint8_t fault = readSettledRtdFaults();
     if (fault) {
       recordRtdFault(fault, millis());
       // faulted read is not trusted: keep the last good tempC
@@ -881,7 +913,8 @@ void loop() {
         tempPrev = t; tempC = t;
         rtdSampleValid = true;
         validSample = true;
-        sampledAt = millis();
+        // Diagnostic settling must not make an older conversion look newer.
+        sampledAt = convertedAt;
         ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
           if (!manualPaused) lastGoodRtd = sampledAt;
         }

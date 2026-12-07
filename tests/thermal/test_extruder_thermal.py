@@ -61,6 +61,7 @@ uint32_t nowMs = 0;
 int pins[64] = {};
 int heaterAnalogWrites = 0;
 uint32_t millis() { return nowMs; }
+void delay(uint32_t duration) { nowMs += duration; }
 void noInterrupts() {}
 void interrupts() {}
 void digitalWrite(uint8_t pin, int value) { pins[pin] = value; }
@@ -89,13 +90,52 @@ class Print {
 };
 class Stream : public Print {};
 Stream Serial;
+enum max31865_fault_cycle_t {
+  MAX31865_FAULT_NONE = 0,
+  MAX31865_FAULT_AUTO,
+  MAX31865_FAULT_MANUAL_RUN,
+  MAX31865_FAULT_MANUAL_FINISH
+};
 class FakeRtd {
  public:
   float nextTemperature = 200;
   uint8_t nextFault = 0;
+  // Keep conversion faults separate from faults discovered by the completed
+  // wiring diagnostic; either source must invalidate the temperature sample.
+  bool useFinalFault = false;
+  uint8_t finalFault = 0;
+  bool biasEnabled = false, manualStarted = false, manualFinished = false;
   unsigned reads = 0, clears = 0;
-  float temperature(float, float) { ++reads; nowMs += 75; return nextTemperature; }
-  uint8_t readFault() { return nextFault; }
+  unsigned autoFaultReads = 0, passiveReads = 0, manualRuns = 0, manualFinishes = 0;
+  uint32_t biasOnAt = 0, manualRunAt = 0, manualFinishAt = 0, finalPassiveAt = 0;
+  float temperature(float, float) {
+    ++reads; manualStarted = manualFinished = false;
+    nowMs += 75;
+    return nextTemperature;
+  }
+  void enableBias(bool enabled) {
+    biasEnabled = enabled;
+    if (enabled) { biasOnAt = nowMs; manualStarted = manualFinished = false; }
+  }
+  uint8_t readFault(max31865_fault_cycle_t cycle = MAX31865_FAULT_AUTO) {
+    if (cycle == MAX31865_FAULT_MANUAL_RUN) {
+      assert(biasEnabled);
+      ++manualRuns; manualStarted = true; manualRunAt = nowMs;
+      return 0;  // The real library returns zero here, not a completed result.
+    }
+    if (cycle == MAX31865_FAULT_MANUAL_FINISH) {
+      assert(biasEnabled && manualStarted);
+      ++manualFinishes; manualFinished = true; manualFinishAt = nowMs;
+      return 0;
+    }
+    if (cycle == MAX31865_FAULT_AUTO) ++autoFaultReads;
+    else ++passiveReads;
+    if (manualFinished) {
+      finalPassiveAt = nowMs;
+      if (useFinalFault) return finalFault;
+    }
+    return nextFault;
+  }
   void clearFault() { ++clears; nextFault = 0; }
 } rtd;
 void readCommands(Stream &, char *, uint8_t &, bool &) {}
@@ -130,11 +170,46 @@ int main(int argc, char **argv) {
   if (test == "single_noise") {
     updateHeaterOutput(0);
     nowMs = 250; rtd.nextTemperature = 999; rtd.nextFault = 0x04;
+    rtd.useFinalFault = true; rtd.finalFault = 0;
     loop();
     assert(tempC == 200 && target == 230 && heatPwm == 128);
     assert(!aborted && !rtdSampleValid && lastGoodRtd == 0);
     assert(rtdFaultCount == 0 && rtdFilteredCount == 1 && rtdLastFilteredFault == 4);
     assert(rtd.clears == 1 && heaterAnalogWrites == 0);
+  } else if (test == "settled_diagnostic_sequence") {
+    nowMs = 2000;
+    assert(readSettledRtdFaults() == 0);
+    assert(rtd.autoFaultReads == 0 && rtd.passiveReads == 2);
+    assert(rtd.manualRuns == 1 && rtd.manualFinishes == 1);
+    assert(rtd.manualRunAt - rtd.biasOnAt >= RTD_BIAS_SETTLE_MS);
+    assert(rtd.manualFinishAt - rtd.manualRunAt >= RTD_FAULT_SETTLE_MS);
+    assert(rtd.finalPassiveAt - rtd.manualFinishAt >= RTD_FAULT_COMPLETE_MS);
+    assert(!rtd.biasEnabled && rtd.clears == 0);
+  } else if (test == "conversion_fault_short_circuit") {
+    nowMs = 2000;
+    rtd.nextFault = 0x04; rtd.useFinalFault = true; rtd.finalFault = 0;
+    assert(readSettledRtdFaults() == 0x04);
+    assert(nowMs == 2000 && rtd.passiveReads == 1);
+    assert(rtd.manualRuns == 0 && rtd.manualFinishes == 0);
+    assert(rtd.clears == 0 && rtd.autoFaultReads == 0 && !rtd.biasEnabled);
+  } else if (test == "diagnostic_fault_bits_preserved") {
+    rtd.nextFault = 0; rtd.useFinalFault = true; rtd.finalFault = 0x14;
+    assert(readSettledRtdFaults() == 0x14);
+    assert(rtd.clears == 0 && rtd.autoFaultReads == 0 && !rtd.biasEnabled);
+  } else if (test == "manual_diagnostic_fault") {
+    updateHeaterOutput(0);
+    nowMs = 250; rtd.useFinalFault = true; rtd.finalFault = 0x10;
+    loop();
+    assert(!aborted && !rtdSampleValid && lastGoodRtd == 0);
+    assert(rtdFaultCount == 0 && rtdFilteredCount == 1 && rtdLastFilteredFault == 0x10);
+    assert(rtd.manualRuns == 1 && rtd.manualFinishes == 1 && rtd.clears == 1);
+  } else if (test == "diagnostic_timestamp") {
+    heaterOn = true; pins[PIN_HEATER] = HIGH;
+    heaterEdgeSeen = true; lastHeaterEdge = 0;
+    nowMs = 250; loop();
+    assert(rtdSampleValid && !aborted && rtd.reads == 1);
+    assert(lastGoodRtd == 325 && nowMs == 348);
+    assert(nowMs - lastGoodRtd == RTD_BIAS_SETTLE_MS + RTD_FAULT_SETTLE_MS + RTD_FAULT_COMPLETE_MS);
   } else if (test == "consecutive_faults") {
     for (unsigned i = 0; i < 4; ++i) {
       nowMs = 100 + i * 250; recordRtdFault(0x10, nowMs);
@@ -211,6 +286,7 @@ int main(int argc, char **argv) {
     loop(); assert(rtd.reads == 0);
     nowMs = 1029; loop(); assert(rtd.reads == 0);
     nowMs = 1030; loop(); assert(rtd.reads == 1 && lastGoodRtd == 1105);
+    assert(nowMs == 1128);  // The 23 ms diagnostic does not refresh sample age.
     assert(heaterAnalogWrites == 0);
   } else if (test == "clock_wrap") {
     const uint32_t start = UINT32_MAX - 100;
@@ -247,7 +323,7 @@ class ExtruderThermalTests(unittest.TestCase):
         functions = ("setDir", "actuatorsIdle", "stepTimerStop", "stopManualFeedLocked", "stopManualFeed",
                      "manualTimeStopReason", "handleRtdFault", "resumeManualAfterRtdSample",
                      "stepTimerStart", "TIMER5_COMPA_vect", "setHeaterOutput", "updateHeaterOutput",
-                     "heaterQuietForRtd", "doAbort", "recordRtdFault", "checkHeaterRunaway", "reply",
+                     "heaterQuietForRtd", "readSettledRtdFaults", "doAbort", "recordRtdFault", "checkHeaterRunaway", "reply",
                      "feedStopReasonCode", "statusLine", "parseManualRate", "parseJogDuration",
                      "parseLeaseToken", "manualTemperatureStopReason", "startManualFeed",
                      "keepManualFeed", "handleCommand", "loop")
@@ -268,7 +344,9 @@ class ExtruderThermalTests(unittest.TestCase):
         cls.temporary.cleanup()
 
     def test_actual_sketch_thermal_behaviors(self):
-        for case in ("single_noise", "consecutive_faults", "rolling_faults", "window_expires",
+        for case in ("single_noise", "settled_diagnostic_sequence", "conversion_fault_short_circuit",
+                     "diagnostic_fault_bits_preserved",
+                     "manual_diagnostic_fault", "diagnostic_timestamp", "consecutive_faults", "rolling_faults", "window_expires",
                      "freshness", "valid_recovery", "reset_latch", "runaway",
                      "runaway_rise_and_reset", "heater_window", "quiet_no_deadlock", "clock_wrap", "loop_guard"):
             with self.subTest(case=case):
