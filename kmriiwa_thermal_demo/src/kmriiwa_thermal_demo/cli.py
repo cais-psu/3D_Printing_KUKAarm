@@ -23,6 +23,12 @@ from .protocol import (
 
 
 FEED_RENEW_INTERVAL = 0.35
+# Must match FEED_LEASE_MS in extruder_node.ino. A KEEP lost in transport is
+# resent until this lease could have expired. The board rejects KEEP once its
+# lease has ended or the token differs, so a resend cannot revive a stopped feed.
+FEED_LEASE_SECONDS = 1.5
+# Pause between resends so an instantly refused connection cannot spin.
+KEEP_RESEND_DELAY = 0.1
 FEED_STOP_REASONS = {
     'rtd': 'confirmed RTD fault',
     'runaway': 'temperature did not rise under heater drive',
@@ -120,17 +126,38 @@ class FeedRenewal:
         self.board = board
         self.token = token
         self.cancel = threading.Event()
+        self.resends = 0
         self.thread = threading.Thread(target=self.run, name=f'feed-{board.device.name}', daemon=True)
 
     def run(self):
+        name = self.board.device.name
+        renewed_at = time.monotonic()
         while not self.cancel.wait(FEED_RENEW_INTERVAL):
-            try:
-                self.board.keep_feed(self.token)
-            except BoardError as error:
-                if not self.cancel.is_set():
-                    print(f'\n{self.board.device.name}: Feed renewal stopped. The board lease will expire. '
-                          f'{error}', flush=True)
-                return
+            while True:
+                try:
+                    self.board.keep_feed(self.token)
+                    renewed_at = time.monotonic()
+                    break
+                except Rejected as error:
+                    # The board answered ERR: the feed has ended. Never retry.
+                    self._stopped(error)
+                    return
+                except BoardError as error:
+                    # Transport failure such as a TCP reset. KEEP only renews this
+                    # token's existing lease, so resending it is harmless.
+                    if self.cancel.is_set() or time.monotonic() - renewed_at >= FEED_LEASE_SECONDS:
+                        self._stopped(error)
+                        return
+                    self.resends += 1
+                    print(f'\n{name}: KEEP resent after a network error ({self.resends} so far). {error}',
+                          flush=True)
+                    if self.cancel.wait(KEEP_RESEND_DELAY):
+                        return
+
+    def _stopped(self, error):
+        if not self.cancel.is_set():
+            print(f'\n{self.board.device.name}: Feed renewal stopped. The board lease will expire. '
+                  f'{error}', flush=True)
 
 
 class Console:
