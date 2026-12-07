@@ -394,6 +394,19 @@ uint8_t readSettledRtdFaults() {
   // The library already switched bias off. Reject a known bad conversion
   // immediately rather than delaying the motor pause for another diagnostic.
   if (conversionFaults) return conversionFaults;
+  // The wiring diagnostic briefly compares the FORCE-/REFIN-/RTDIN- voltages.
+  // With the TMC2209 enabled its chopper noise on the shared cable makes those
+  // comparisons fail although the conversion is valid (observed 2026-12-07:
+  // 0 filtered faults holding 200 C, a confirmed trip within seconds of feed).
+  // So run the diagnostic only while the driver is disabled and no feed is
+  // pending. While feeding, the conversion fault bits above plus the existing
+  // range (open > T_SENSOR_MAX, short < T_SENSOR_MIN), jump and runaway checks
+  // still apply. Skipping also avoids ~23 ms of extra loop blocking.
+  bool motorMayRun;
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    motorMayRun = stepping || stepsLeft != 0 || manualMode != MANUAL_INACTIVE;
+  }
+  if (motorMayRun || digitalRead(PIN_EN) == LOW) return conversionFaults;
   rtd.enableBias(true);
   delay(RTD_BIAS_SETTLE_MS);
   rtd.readFault(MAX31865_FAULT_MANUAL_RUN);
