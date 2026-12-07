@@ -9,7 +9,7 @@ This repository contains the heater and filament feed controls for a robotic add
 | [Thermal console](kmriiwa_thermal_demo/README.md) | Ubuntu commands for temperatures, heater output, fan PWM, and filament feed. The console runs directly with Python 3. |
 | [KMR iiwa circle demo](kmriiwa_circle_demo/README.md) | Offline path generation and ROS Noetic/MoveIt planning for a three-layer arm dry run. |
 
-On the `firmware-fixes` branch, both top-level sketches are convenience copies of the canonical files under `kmriiwa_thermal_demo/firmware`. See the [firmware review and acceptance guide](kmriiwa_thermal_demo/docs/FIRMWARE_REVIEW_20261204.md) for the preserved baseline, RTD filtering, slow heater control, bed lease and bounded W5100 transport. The nozzle now runs approved revision `f18231961aa268eea1ab5719c651f16051aa7425`; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. Both installed images passed avrdude verification. Hardware acceptance is incomplete.
+On the `firmware-fixes` branch, both top-level sketches are convenience copies of the canonical files under `kmriiwa_thermal_demo/firmware`. See the [firmware review and acceptance guide](kmriiwa_thermal_demo/docs/FIRMWARE_REVIEW_20261204.md) for the preserved baseline, RTD filtering, slow heater control, bed lease and bounded W5100 transport. The nozzle now runs approved revision `8774efefebb827bc72b6c854ee2ec572e6c58946`; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. Both installed images passed avrdude verification. Hardware acceptance is incomplete.
 
 ## Start here
 
@@ -32,4 +32,4 @@ The added packages include their own BSD 3-Clause notices. The nozzle update bui
 
 The later [RTD threshold source update](kmriiwa_thermal_demo/docs/RTD_5_IN_3S_20261204.md) changes confirmation to five faults in a rolling three-second window. The approved nozzle update has been uploaded and readback-verified. No heating, feed or robot motion was started during that upload.
 
-A later [MAX31865 diagnostic-timing source fix](kmriiwa_thermal_demo/docs/RTD_DIAGNOSTIC_TIMING_20261207.md) retains the wiring checks while allowing input-filter settling. It awaits nozzle upload and onsite validation; installed revision labels above remain unchanged.
+The [MAX31865 diagnostic-timing update](kmriiwa_thermal_demo/docs/RTD_DIAGNOSTIC_TIMING_20261207.md) is installed on the nozzle and passed avrdude readback verification. It retains wiring checks while allowing input-filter settling. Post-boot STATUS was healthy with all heating/feed outputs zero; hot/motor validation remains pending.

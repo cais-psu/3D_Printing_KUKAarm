@@ -1,6 +1,6 @@
 # RTD diagnostic timing source change — December 7, 2026
 
-This source candidate addresses a verified difference between reading MAX31865 fault status and starting a new diagnostic cycle. It does not disable RTD faults or change the configured shutdown thresholds. The last verified nozzle installation remains `f18231961aa268eea1ab5719c651f16051aa7425`; this candidate has **not been flashed**. The nozzle candidate compiled successfully once for Mega2560; no offline test suite was run.
+The approved update `8774efefebb827bc72b6c854ee2ec572e6c58946` is now installed on the nozzle and passed avrdude application readback verification. It addresses a verified difference between reading MAX31865 fault status and starting a new diagnostic cycle; it does not disable RTD faults or change the configured shutdown thresholds. The bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. The earlier one-time Mega2560 compile passed; no additional compilation or software tests were run during upload. Hot/motor validation remains pending.
 
 ## Finding in the installed library
 
@@ -53,12 +53,30 @@ The user previously proposed a 0.1 microfarad capacitor across the RTD inputs; w
 
 ## Deployment and remaining evidence
 
-The operator confirmed the thermal console was closed; activity and recorder checks must still precede source deployment. Whether the proposed capacitor was fitted remains uncertain. Matching sources and English instructions will be synchronized to Ubuntu and hash-verified. Compilation and synchronization receipts must distinguish this source candidate from the firmware actually installed on the board.
+The operator approved the reviewed update and confirmed the thermal console was closed. Fresh preflight found no active controller, recorder or upload process and confirmed zero nozzle outputs before backup/upload. Whether the proposed capacitor was fitted remains uncertain. Matching source and post-upload English instructions are synchronized and published separately; their receipts distinguish file publication from the verified firmware installation.
 
-No reset, heating, feed or robot command was executed while preparing this change. No hot hardware validation or proof of continuous extrusion is claimed. The intermittent TCP connection resets are a separate unresolved problem; this RTD correction does not remove the need to diagnose them. Review the code/diff before any further firmware upload.
+No application RESET, heating, feed or robot command was executed while preparing or uploading this change. No hot hardware validation or proof of continuous extrusion is claimed. The intermittent TCP connection resets are a separate unresolved problem; this RTD correction does not remove the need to diagnose them. Review the code/diff before any further firmware upload.
 
-## Candidate build
+## Build and verified upload
 
-Arduino CLI Mega2560 compile passed: 26,334 bytes flash and 2,887 bytes static RAM. The HEX and compile log were copied to the Mac and SHA256-verified. Candidate application HEX SHA256: `debd43fb1f86c2d70a45d49b44a9bb66fc0491006e8dcd84b3bb817d678c4cfe`.
+Arduino CLI Mega2560 compile passed: 26,334 bytes flash and 2,887 bytes static RAM. The HEX and compile log were copied to the Mac and SHA256-verified. Uploaded application HEX SHA256: `debd43fb1f86c2d70a45d49b44a9bb66fc0491006e8dcd84b3bb817d678c4cfe`.
 
-Ubuntu candidate image: `/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/toolchain/artifacts_rtd_manual_settle/extruder/extruder_node.ino.hex`. Existing fixture definitions were updated for the manual sequence, preserved faults and sampling timestamp, but those fixtures were not executed. Independent source review found no blocking issue. Hot/motor validation remains pending.
+Ubuntu uploaded image: `/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/toolchain/artifacts_rtd_manual_settle/extruder/extruder_node.ino.hex`. Existing fixture definitions were updated for the manual sequence, preserved faults and sampling timestamp, but those fixtures were not executed. Independent source review found no blocking issue. Hot/motor validation remains pending.
+
+
+## Latest nozzle installation evidence
+
+Before writing, the current nozzle Flash (261,406 decoded bytes) and EEPROM (4,096 bytes) were freshly read and readback-verified. Copies were transferred to the Mac and SHA256-verified. Earlier original/threshold backups remain retained.
+
+- Ubuntu fresh backup: `/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/nozzle_before_8774efe_1718659489587024997`.
+- Mac fresh backup: `/Users/yifeili/Documents/ChatGPT/KUKA/work/rtd_sampling_fix_20261207/fresh_nozzle_backup`.
+- Ubuntu upload record: `/home/yfl/CAIS_WS/maintenance/kmriiwa_thermal_review_20261204/approved_nozzle_8774efe_1718659587081555526`.
+- Stable nozzle USB serial: `14531303534351115142`; it mapped to `/dev/ttyACM0` for this upload. The bed mapped to `/dev/ttyACM1` and was not flashed.
+
+Avrdude wrote and readback-verified the 26,334-byte application with HEX SHA256 `debd43fb1f86c2d70a45d49b44a9bb66fc0491006e8dcd84b3bb817d678c4cfe`. This writes the nozzle application only; no bed or EEPROM write was performed.
+
+The first application reply was confirmed 1.275 seconds after avrdude returned, including one query timeout during boot. Post-boot STATUS reported `T=23.1 SET=0.0 PWM=0 GATE=0 FEED=0.00 ACTIVE=0.000 RTDERR=0 RTDFILT=0 STATE=ok` (field summary). NETSTATUS reported `READY=1 IDLE_RETRIES=0 IP=192.168.1.10`.
+
+The completed `nozzle_upload.log` and `upload_result.json` were copied to the Mac and SHA256-verified against Ubuntu.
+
+These results confirm upload/readback and healthy zero-output startup. They do not establish ten-minute network stability, physical power-off cold starts, hot temperature stability or continuous feed. The earlier TCP-reset and bed-no-heat reports remain unresolved. No heating/feed/robot command, new compile or software test was run during this upload.

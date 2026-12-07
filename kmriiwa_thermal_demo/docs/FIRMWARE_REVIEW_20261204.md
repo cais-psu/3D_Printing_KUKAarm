@@ -1,17 +1,20 @@
 # Firmware review and acceptance — 2026-12-04
 
-**The nozzle now runs approved revision `f18231961aa268eea1ab5719c651f16051aa7425`; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. Both installed images passed avrdude verification. Hardware acceptance remains incomplete: the earlier bed lease passed, but the revision-2 communication run failed. No heating, feed or robot commands were sent during the later nozzle upload.**
+**The nozzle now runs approved revision `8774efefebb827bc72b6c854ee2ec572e6c58946`; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. Both installed images passed avrdude verification. Hardware acceptance remains incomplete: the earlier bed lease passed, but the revision-2 communication run failed. No heating, feed or robot commands were sent during the later nozzle upload.**
 
 **Later nozzle update installed:** five faulty conversions within a rolling three-second window confirm an RTD fault, with no separate three-consecutive trip. The 26,268-byte nozzle application passed avrdude readback verification; post-boot STATUS was healthy with all heating/feed outputs zero. Earlier physical acceptance results below predate this threshold update. See [RTD threshold change and upload record](RTD_5_IN_3S_20261204.md).
 
+**Latest nozzle diagnostic timing update installed:** revision `8774efefebb827bc72b6c854ee2ec572e6c58946` uses the settled manual MAX31865 diagnostic while retaining all existing fault/temperature/feed guards. Avrdude wrote and readback-verified 26,334 application bytes. Post-boot STATE=ok and heating/feed outputs were zero; this is not hot/motor or network-stability validation. See [diagnostic timing and latest upload evidence](RTD_DIAGNOSTIC_TIMING_20261207.md).
+
 ## Deployment and hardware results
 
-| Item | Result as of 2026-12-04 |
+| Item | Recorded result (latest nozzle upload: 2026-12-07) |
 | --- | --- |
 | Pre-upload backup | Original flash and EEPROM read and verified for both boards; SHA-verified copies retained on Ubuntu and Mac. The existing Windows backup was not accessed or replaced. |
 | Revision 1 (`4f17d79`) | Both uploads verified. Bed lease test passed. Communication test failed at 9.651 seconds; the observed bed transaction reset at 9.613456 seconds. |
 | Revision 2 (`117fef5`) | Both uploads verified; both boards replied to STATUS and NETSTATUS with expected IP/MAC. |
 | Later nozzle threshold (`f182319`) | Nozzle-only upload/readback verified, 26,268 bytes. Fresh pre-upload nozzle flash/EEPROM backups verified and copied to Mac. Post-boot STATE=ok and all heating/feed outputs zero; no hot/feed test started. |
+| Latest nozzle diagnostic timing (`8774efe`) | Nozzle-only upload/readback verified, 26,334 bytes. Fresh current Flash/EEPROM backups verified and SHA256-copied to Mac. Post-boot STATE=ok; no heating/feed test started. Bed remains `117fef5`. |
 | Revision-2 bed lease | Passed: no command for 9.017 seconds, then SET/DUTY zero and `STOP_REASON=lease`. A later STATUS did not restart heating. This observes the state after silence, not the exact transition instant. |
 | Revision-2 communication | Failed at 6.0853 seconds. The nozzle reset was recorded at elapsed 6.051787 seconds, with request latency 0.000869 seconds (`ConnectionResetError 104`); the bed replied in the same cycle. Nozzle OFF/STATUS and bed OFF/STATUS immediately confirmed zero outputs. No ten-minute pass is claimed. |
 | 215°C nozzle hold | Not started after the communication failure. |

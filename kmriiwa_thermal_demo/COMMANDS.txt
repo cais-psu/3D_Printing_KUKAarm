@@ -1,6 +1,6 @@
-KUKA thermal controls — installed firmware and current test status, 2026-12-04
+KUKA thermal controls — installed firmware and current test status, December 7, 2026
 
-Installed nozzle: f18231961aa268eea1ab5719c651f16051aa7425.
+Installed nozzle: 8774efefebb827bc72b6c854ee2ec572e6c58946.
 Installed bed: 117fef51761607cdc6549ce0304adc2e8ed67e03.
 Both installed images passed avrdude verification. Backups are retained.
 No ROS Master is needed for this Python thermal console.
@@ -15,18 +15,21 @@ Single faults still pause continuous feed immediately; failure to recover a
 valid sample within 500 ms can end feed as sensor_stale before five faults.
 No automatic RESET or automatic restart is enabled.
 
-PENDING RTD DIAGNOSTIC TIMING FIX — 2026-12-07
-The candidate source corrects the Adafruit 1.6.2 implicit AUTO fault-cycle call
+INSTALLED RTD DIAGNOSTIC TIMING UPDATE — 2026-12-07
+The installed nozzle image corrects the Adafruit 1.6.2 implicit AUTO fault-cycle call
 following bias-off. It keeps the wiring-fault checks, using explicit manual
 phases with 11 ms bias settling, 11 ms switch-open settling and 1 ms completion.
 Known conversion faults are rejected immediately; no fault bits are ignored.
 The five-fault/three-second threshold, 500 ms freshness/pause limit, temperature,
 runaway, lease, gate and loop-stall protections remain enabled.
-This source compiled successfully once and has NOT been flashed.
-No offline test suite was run. No automatic RESET or feed restart is added.
+The 26,334-byte application was uploaded and avrdude readback-verified.
+Post-boot STATE=ok; SET/PWM/GATE/FEED/ACTIVE were zero. Fresh Flash/EEPROM
+backups were verified before upload and SHA256-verified on the Mac.
+No new compilation, software tests, heating or feed were run during upload.
+No automatic RESET or feed restart is added.
 Actual filter capacitance is unconfirmed and hot/motor validation is pending.
 
-Read the candidate explanation:
+Read the installed-update explanation and upload record:
 
 ```bash
 less /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo/docs/RTD_DIAGNOSTIC_TIMING_20261207.md

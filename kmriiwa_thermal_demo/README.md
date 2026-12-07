@@ -1,12 +1,12 @@
 # Heated bed and nozzle control
 
-The nozzle now runs approved revision `f18231961aa268eea1ab5719c651f16051aa7425` from the `firmware-fixes` branch; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. Both installed images were verified by avrdude. Read the [review and acceptance guide](docs/FIRMWARE_REVIEW_20261204.md) for the original backups, version history and acceptance status. The matching console and firmware source have been synchronized to `/home/yfl/CAIS_WS/src/kmriiwa_thermal_demo` and SHA256-verified. Desktop command publication is tracked separately.
+The nozzle now runs approved revision `8774efefebb827bc72b6c854ee2ec572e6c58946` from the `firmware-fixes` branch; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. Both installed images were verified by avrdude. Read the [review and acceptance guide](docs/FIRMWARE_REVIEW_20261204.md) for the original backups, version history and acceptance status. The matching console and firmware source have been synchronized to `/home/yfl/CAIS_WS/src/kmriiwa_thermal_demo` and SHA256-verified. Desktop command publication is tracked separately.
 
 This revision starts from the last verified deployed nozzle source containing `* Ethernet attempt=...` and `NETSTATUS`, rather than the older November 13 sketch. Baseline hashes and verification limits are recorded in the guide.
 
 **Installed nozzle threshold:** the fifth faulty conversion within a rolling three-second window confirms an RTD fault. The approved image was uploaded and readback-verified. Post-boot STATUS reported STATE=ok with heating/feed outputs zero. Read [the threshold change and upload record](docs/RTD_5_IN_3S_20261204.md). No heating or feed test was started during this upload.
 
-**Pending RTD diagnostic-timing fix:** the source now uses an explicitly settled manual MAX31865 wiring diagnostic instead of the library's implicit fast automatic diagnostic after bias-off. It preserves all fault bits and existing shutdown guards. This source is not flashed; the installed nozzle revision above is unchanged. See [diagnostic timing and validation limits](docs/RTD_DIAGNOSTIC_TIMING_20261207.md).
+**Installed RTD diagnostic-timing update:** the nozzle now uses an explicitly settled manual MAX31865 wiring diagnostic instead of the library's implicit fast automatic diagnostic after bias-off. The 26,334-byte application passed avrdude readback verification; post-boot STATE=ok and all heating/feed outputs were zero. All fault bits and existing shutdown guards remain active. No hot/motor validation was started during upload. See [diagnostic timing, upload evidence and validation limits](docs/RTD_DIAGNOSTIC_TIMING_20261207.md).
 
 ## Firmware and build
 
