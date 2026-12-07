@@ -306,6 +306,51 @@ int main(int argc, char **argv) {
     assert(!handleCommand(reset, out) && aborted && KukaThermal::guardTripped);
     lastGoodRtd = nowMs; rtdSampleValid = true;
     assert(handleCommand(reset, out) && !aborted && !KukaThermal::guardTripped);
+  } else if (test == "feed_skips_wiring_diagnostic") {
+    // Leased feed running: a diagnostic would report 0x18, but it must not run.
+    updateHeaterOutput(0);
+    manualMode = MANUAL_LEASED; manualDeadline = 5000; manualRate = 1.0;
+    stepping = true; stepsLeft = -1; pins[PIN_EN] = LOW;
+    rtd.useFinalFault = true; rtd.finalFault = 0x18;
+    nowMs = 250; loop();
+    assert(rtd.reads == 1 && rtd.manualRuns == 0 && rtd.manualFinishes == 0);
+    assert(rtd.autoFaultReads == 0 && rtd.passiveReads == 1 && !rtd.biasEnabled);
+    assert(rtdSampleValid && !aborted && rtdFilteredCount == 0 && !manualPaused);
+    assert(lastGoodRtd == 325 && nowMs == 325);  // no 23 ms diagnostic wait
+  } else if (test == "feed_conversion_fault_still_pauses") {
+    updateHeaterOutput(0);
+    manualMode = MANUAL_LEASED; manualDeadline = 5000; manualRate = 1.0;
+    stepping = true; stepsLeft = -1; pins[PIN_EN] = LOW;
+    rtd.nextFault = 0x04;
+    nowMs = 250; loop();
+    assert(rtd.manualRuns == 0 && rtdFilteredCount == 1 && rtdLastFilteredFault == 0x04);
+    assert(!rtdSampleValid && manualPaused && pins[PIN_EN] == HIGH);
+  } else if (test == "feed_open_sensor_aborts") {
+    updateHeaterOutput(0);
+    manualMode = MANUAL_LEASED; manualDeadline = 5000; manualRate = 1.0;
+    stepping = true; stepsLeft = -1; pins[PIN_EN] = LOW;
+    rtd.nextTemperature = 900;  // open PT1000 reads near RREF, far above 450 C
+    nowMs = 250; loop();
+    assert(rtd.manualRuns == 0 && aborted);
+    assert(std::string(abortMsg) == "sensor out of range");
+    assert(target == 0 && heatPwm == 0 && pins[PIN_HEATER] == LOW && pins[PIN_EN] == HIGH);
+    assert(manualMode == MANUAL_INACTIVE && lastFeedStop == STOP_INVALID_TEMPERATURE);
+  } else if (test == "jog_skips_wiring_diagnostic") {
+    updateHeaterOutput(0);
+    stepping = true; stepsLeft = 500; pins[PIN_EN] = LOW;
+    rtd.useFinalFault = true; rtd.finalFault = 0x08;
+    nowMs = 250; loop();
+    assert(rtd.manualRuns == 0 && rtdSampleValid && rtdFilteredCount == 0);
+  } else if (test == "enabled_driver_skips_wiring_diagnostic") {
+    updateHeaterOutput(0);
+    pins[PIN_EN] = LOW;  // driver energised but not stepping still chops current
+    rtd.useFinalFault = true; rtd.finalFault = 0x10;
+    nowMs = 250; loop();
+    assert(rtd.manualRuns == 0 && rtdSampleValid && rtdFilteredCount == 0);
+  } else if (test == "idle_runs_wiring_diagnostic") {
+    updateHeaterOutput(0);
+    nowMs = 250; loop();
+    assert(rtd.manualRuns == 1 && rtd.manualFinishes == 1 && rtdSampleValid);
   } else { assert(false); }
 }
 '''
@@ -348,7 +393,10 @@ class ExtruderThermalTests(unittest.TestCase):
                      "diagnostic_fault_bits_preserved",
                      "manual_diagnostic_fault", "diagnostic_timestamp", "consecutive_faults", "rolling_faults", "window_expires",
                      "freshness", "valid_recovery", "reset_latch", "runaway",
-                     "runaway_rise_and_reset", "heater_window", "quiet_no_deadlock", "clock_wrap", "loop_guard"):
+                     "runaway_rise_and_reset", "heater_window", "quiet_no_deadlock", "clock_wrap", "loop_guard",
+                     "feed_skips_wiring_diagnostic", "feed_conversion_fault_still_pauses",
+                     "feed_open_sensor_aborts", "jog_skips_wiring_diagnostic",
+                     "enabled_driver_skips_wiring_diagnostic", "idle_runs_wiring_diagnostic"):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary), case], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)

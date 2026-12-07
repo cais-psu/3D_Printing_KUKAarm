@@ -164,6 +164,51 @@ void networkRegressions() {
            "A reclaimed socket must serve a new command");
   }
   {
+    // 2026-12-07: the W5100 briefly reports SOCK_ARP (0x11) while accepting.
+    // Closing on it reset ~2-4 % of client connections (ECONNRESET).
+    FakeW5100 device;
+    KukaThermal::CooperativeEthernet network(device);
+    start(network, device);
+    const uint16_t status = FakeW5100::base(0) + 3;
+    device.memory[status] = 0x11;
+    drive(network, device, 4);
+    expect(device.memory[status] == 0x11 && callbacks == 0,
+           "A transient SOCK_ARP during accept must not close the socket");
+    device.memory[status] = 0x17;
+    device.append(0, "STATUS\n");
+    drive(network, device, 15);
+    expect(callbacks == 1 && device.replies[0] == "OK\r\n",
+           "The connection accepted after SOCK_ARP must be served");
+  }
+  {
+    // A LISTEN status read back with a flipped bit must not reset a peer.
+    FakeW5100 device;
+    KukaThermal::CooperativeEthernet network(device);
+    start(network, device);
+    const uint16_t status = FakeW5100::base(0) + 3;
+    device.memory[status] = 0x15;
+    drive(network, device, 2);
+    device.memory[status] = 0x14;
+    drive(network, device, 2);
+    device.connect(0, "STATUS\n");
+    drive(network, device, 15);
+    expect(callbacks == 1 && device.replies[0] == "OK\r\n",
+           "One garbled LISTEN read must not close the socket");
+  }
+  {
+    // An unknown state that persists is still reclaimed at the peer deadline.
+    FakeW5100 device;
+    KukaThermal::CooperativeEthernet network(device);
+    start(network, device);
+    const uint16_t status = FakeW5100::base(0) + 3;
+    device.memory[status] = 0x11;
+    drive(network, device, 2);
+    fakeMillis += 501;
+    drive(network, device, 12);
+    expect(device.memory[status] == 0x14,
+           "A socket stuck in SOCK_ARP must return to LISTEN after the deadline");
+  }
+  {
     FakeW5100 device;
     KukaThermal::CooperativeEthernet network(device);
     start(network, device);
