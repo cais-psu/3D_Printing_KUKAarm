@@ -1,0 +1,50 @@
+{
+  "client_date": "2026-12-04",
+  "hardware_operations_performed": [],
+  "baseline_nozzle_source_sha256": "f0b5b87ef5a52d156364ae495ea55f2ac75733c470e0f782b288120442a87002",
+  "baseline_bed_source_sha256": "244251352b99f4aa81c8e24727d8807578bd05d78cb7f8bf1622932d7a79c012",
+  "build_toolchain": {
+    "arduino_cli": "1.6.0",
+    "core": "arduino:avr@1.8.6",
+    "avr_gcc": "7.3.0",
+    "fqbn": "arduino:avr:mega:cpu=atmega2560",
+    "max31865": "1.6.2",
+    "busio": "1.17.4"
+  },
+  "firmware_source_sha256": {
+    "bed_node/bed_node.ino": "5bbcff5f0b67f3b2d1fb9ec93147bca4ad50a03fcc7f51603eb5f9fc0e008449",
+    "extruder_node/extruder_node.ino": "4944ddce111c756d1410ed9328e760c2e01a60b0567e437be23fda6b09c8620f",
+    "libraries/KukaThermal/library.properties": "9bd8d0526933babaf2fc741f19c2936182563604db4b7104d7450f03bacb2c9a",
+    "libraries/KukaThermal/src/CooperativeEthernet.cpp": "94edfe47b5f2d9053fbc857eb32914672b2b5a10c8162ae6cd53b920c4e2bc56",
+    "libraries/KukaThermal/src/CooperativeEthernet.h": "a3a6002f2e4543e98ab2f5580f5f12943ebd62239e3e14d601f7b0fbf4006161",
+    "libraries/KukaThermal/src/HeaterLease.h": "3687c6fc046d31445e668c9a914681da7dcdfbebff28649f48a23f14e49e43db",
+    "libraries/KukaThermal/src/KukaThermal.h": "efb6c9af3a1c4b8f2bcfdaa8987821c5983424bc9eb85c6ee34a920ece20aee7",
+    "libraries/KukaThermal/src/LoopGuard.cpp": "b250e6eb77cbfe4b06c8213958410b89148e5d1107f745f71dc2132560ed3f4e",
+    "libraries/KukaThermal/src/LoopGuard.h": "bb2925f51ab07d42fe6c3c601ecdb36df456e60e5c377a5175d724445f8afa7a",
+    "libraries/KukaThermal/src/W5100IO.cpp": "7026a0f0df58aaf5c043dd7e3154c0f4c5ea2a1e7fb0d4f76482be2d20a9f622"
+  },
+  "builds": {
+    "bed": {
+      "compile_exit": 0,
+      "sketch_sha256": "5bbcff5f0b67f3b2d1fb9ec93147bca4ad50a03fcc7f51603eb5f9fc0e008449",
+      "application_hex_sha256": "1281cc2f977ca365acbd8c0c2433b8c4ea8e0fa35da322af18b62480515e674c",
+      "flash_bytes": 16864,
+      "static_ram_bytes": 2031,
+      "warnings": "4 unused-parameter warnings in Arduino core new.cpp; none from sketch/helper"
+    },
+    "extruder": {
+      "compile_exit": 0,
+      "sketch_sha256": "4944ddce111c756d1410ed9328e760c2e01a60b0567e437be23fda6b09c8620f",
+      "application_hex_sha256": "dc249cf35f6266eb74086297e5a6a23b364921ac8c166d68a478d5e0f4681b0b",
+      "flash_bytes": 26214,
+      "static_ram_bytes": 2883,
+      "warnings": "4 unused-parameter warnings in Arduino core new.cpp; none from sketch/helper"
+    }
+  },
+  "offline_regressions": {
+    "status_compatibility": "8 tests passed",
+    "extruder_actual_source": "13 scenarios passed; independent review also checked held-sample PID and immediate OFF",
+    "w5100_and_bed_actual_source": "Mac and Linux regression passed"
+  },
+  "hardware_acceptance": "Not performed; review, fresh backup and approval precede upload."
+}

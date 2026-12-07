@@ -24,6 +24,10 @@ from .protocol import (
 
 FEED_RENEW_INTERVAL = 0.35
 FEED_STOP_REASONS = {
+    'rtd': 'confirmed RTD fault',
+    'runaway': 'temperature did not rise under heater drive',
+    'loop_stall': 'controller loop missed its safety heartbeat',
+    'lease': 'no valid command within the heater lease',
     'rtd_fault': 'RTD fault sample',
     'temperature_low': 'nozzle temperature below the feed threshold',
     'invalid_temperature': 'temperature reading outside the valid range',
@@ -90,10 +94,19 @@ def show(board, status):
         fields.append('Manual feed paused after an RTD fault sample. Motor command is zero while paused.')
     if status.stop_reason not in (None, 'none'):
         reason = FEED_STOP_REASONS.get(status.stop_reason, status.stop_reason)
-        fields.append(f'Last manual feed stop: {reason}')
+        label = 'Last heater stop' if board.device.kind == 'bed' else 'Last manual feed stop'
+        fields.append(f'{label}: {reason}')
+    if status.heater_lease is not None:
+        fields.append('Command lease valid' if status.heater_lease else 'Command lease expired/inactive')
     if status.rtd_error is not None:
         count, _, last_code = status.rtd_error.partition('/')
-        field = f'RTD fault samples {count}'
+        field = f'RTD faults {count}'
+        if last_code:
+            field += f' (last code {last_code})'
+        fields.append(field)
+    if status.rtd_filtered is not None:
+        count, _, last_code = status.rtd_filtered.partition('/')
+        field = f'Filtered RTD samples {count}'
         if last_code:
             field += f' (last code {last_code})'
         fields.append(field)

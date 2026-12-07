@@ -31,18 +31,21 @@
     KEEP <8-hex-token>         renew an active lease with the same token
     STOP            stop manual feed, timed or continuous
     STATUS          one status line
+    NETSTATUS       read current network registers and uptime
     RESET           clear a latched abort
 
   V5 (2026-11-01): heater now driven through a NOYITO PC817 opto into the
   HiLetgo MOSFET Control plug (D11 HIGH = heater on, unchanged).
-  One MAX31865 fault pauses continuous feed and turns off heater output.
-  Five consecutive faults end the feed lease; ten latch the heater off.
+  Isolated MAX31865 faults are cleared and their readings are discarded.
+  Five faults within a rolling three-second window latch heat off.
+  D11 uses a one-second time-proportional heater window.
+  MAX31865 wiring diagnostics use explicit manual timing with filter settling.
   STATUS reports RTDERR=<count>/<last fault code>, STOP_REASON=<code>,
   and PAUSE=<none|rtd_fault> for the leased manual feed.
 */
 
 #include <SPI.h>
-#include <Ethernet.h>
+#include <KukaThermal.h>
 #include <Adafruit_MAX31865.h>
 #include <util/atomic.h>
 
@@ -71,6 +74,9 @@ const uint8_t PIN_EN     = 7;
 const uint8_t PIN_MAXCS  = 9;
 const uint8_t PIN_HEATER = 11;
 const uint8_t PIN_FAN    = 12;
+const uint8_t PIN_ETH_CS = 10;
+const uint8_t PIN_SD_CS  = 4;
+const uint8_t PIN_HW_SS  = 53;
 
 // ---------------- extruder ----------------
 // MEASURED 2026-10-18 on the APUS 2, not inherited. Bench method: mark the
@@ -112,8 +118,20 @@ const float    T_JUMP_ABORT = 25.0;
 const float    T_SENSOR_MIN = -20.0;
 const float    T_SENSOR_MAX = 450.0;
 const float    T_COLD_EXTRUDE = 170.0;   // refuse to step below this
-const uint32_t RUNAWAY_MS   = 25000;
-const float    RUNAWAY_RISE = 3.0;
+const uint32_t RUNAWAY_MS   = 20000;
+const float    RUNAWAY_RISE = 2.0;
+const uint8_t  RUNAWAY_PWM_MIN = 204;   // strictly greater than 80% demand
+const uint32_t HEATER_WINDOW_MS = 1000;
+const uint16_t RTD_SWITCH_QUIET_MS = 30;
+// Manual fault detection needs >=5 input RC time constants in each phase.
+// 11 ms includes margin for the chip's internal switch-opening delay when
+// the diagnostic RC time constant is <=2 ms. The conversion also retains
+// the Adafruit library's separate input-settling requirements.
+const uint16_t RTD_BIAS_SETTLE_MS = 11;
+const uint16_t RTD_FAULT_SETTLE_MS = 11;
+const uint16_t RTD_FAULT_COMPLETE_MS = 1;
+const uint8_t  RTD_WINDOW_FAULT_LIMIT = 5;
+const uint32_t RTD_FAULT_WINDOW_MS = 3000;
 
 // ---------------- PID ----------------
 float Kp = 18.0;
@@ -124,7 +142,7 @@ const float I_CLAMP = 120.0;
 // ---------------- network ----------------
 byte      MAC[]  = { 0xDE, 0xAD, 0xBE, 0xEF, 0xBE, 0x10 };
 IPAddress IP(192, 168, 1, 10);
-EthernetServer server(8888);
+KukaThermal::CooperativeEthernet net;
 
 // ---------------- state ----------------
 enum ManualFeedMode : uint8_t { MANUAL_INACTIVE, MANUAL_TIMED, MANUAL_LEASED };
@@ -134,7 +152,7 @@ enum FeedStopReason : uint8_t {
   STOP_LEASE_TIMEOUT, STOP_GATE, STOP_OPERATOR, STOP_HEAT_OFF, STOP_TARGET_LOW,
   STOP_TIMED_DONE, STOP_HEATER_RUNAWAY, STOP_RESET, STOP_ABORTED
 };
-void startManualFeed(float rate, uint16_t duration, ManualFeedMode mode,
+bool startManualFeed(float rate, uint16_t duration, ManualFeedMode mode,
                      uint32_t token, Print &out);
 void stopManualFeedLocked(FeedStopReason reason);
 void stopManualFeed(FeedStopReason reason);
@@ -164,31 +182,45 @@ float    iTerm    = 0.0;
 float    lastErr  = 0.0;
 uint8_t  heatPwm  = 0;
 uint8_t  lastValidHeatPwm = 0;
+bool     heaterOn = false;
+bool     heaterEdgeSeen = false;
+uint32_t heaterWindowStart = 0;
+uint32_t lastHeaterEdge = 0;
 uint8_t  fanPwm   = 0;
 float    feedNow  = 0.0;
 bool     aborted  = false;
 char     abortMsg[48] = "";
 
-const uint8_t FEED_RTD_FAULT_LIMIT = 5;
-const uint8_t HEATER_RTD_FAULT_LIMIT = 10;
 uint8_t  rtdFaultRun   = 0;
 uint16_t rtdFaultCount = 0;
 uint8_t  rtdLastFault  = 0;
+uint16_t rtdFilteredCount = 0;
+uint8_t  rtdLastFilteredFault = 0;
+uint32_t rtdFaultTimes[RTD_WINDOW_FAULT_LIMIT] = {};
+uint8_t  rtdWindowCount = 0;
+uint8_t  rtdWindowNext = 0;
+bool     rtdFaultLatched = false;
 
 uint32_t lastPid      = 0;
 uint32_t lastReport   = 0;
 uint32_t lastRate     = 0;
 uint32_t runawayStart = 0;
 float    runawayRef   = 0.0;
+bool     runawayTracking = false;
 
 char    inBuf[32];
 uint8_t inLen = 0;
 bool    serialOverflow = false;
-EthernetClient ethernetClient;
-char ethernetBuf[32];
-uint8_t ethernetLen = 0;
-bool ethernetOverflow = false;
-uint32_t ethernetStarted = 0;
+bool actuatorsIdle() {
+  bool motorIdle;
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    motorIdle = manualMode == MANUAL_INACTIVE && !manualPaused && !stepping &&
+                stepsLeft == 0 && !gateOpen && digitalRead(PIN_GATE) == HIGH;
+  }
+  return motorIdle && target == 0.0 && heatPwm == 0 && feedNow == 0.0 &&
+         digitalRead(PIN_HEATER) == LOW && digitalRead(PIN_EN) == HIGH &&
+         digitalRead(PIN_STEP) == LOW;
+}
 
 // ---------------- step timer (Timer5, CTC) ----------------
 // NOT Timer1. On the Mega, pins 11 and 12 are OC1A and OC1B. Putting the step
@@ -225,6 +257,7 @@ FeedStopReason manualTimeStopReason(uint32_t now) {
   if ((int32_t)(now - manualDeadline) >= 0) {
     return manualMode == MANUAL_TIMED ? STOP_TIMED_DONE : STOP_LEASE_TIMEOUT;
   }
+  if (manualPaused && (int32_t)(now - manualPauseDeadline) >= 0) return STOP_SENSOR_STALE;
   if (!manualPaused && now - lastGoodRtd >= MANUAL_SENSOR_MAX_AGE_MS) return STOP_SENSOR_STALE;
   return STOP_NONE;
 }
@@ -237,7 +270,7 @@ void handleRtdFault() {
       stepsLeft = 0;
       digitalWrite(PIN_EN, HIGH);
       feedNow = 0.0;
-    } else if (manualMode == MANUAL_TIMED || rtdFaultRun >= FEED_RTD_FAULT_LIMIT) {
+    } else if (manualMode == MANUAL_TIMED) {
       stopManualFeedLocked(STOP_RTD_FAULT);
     } else if (!manualPaused) {
       const uint32_t now = millis();
@@ -329,6 +362,51 @@ void onGateChange() {
 }
 
 // ---------------- abort ----------------
+void setHeaterOutput(bool on) {
+  if (on == heaterOn) return;
+  digitalWrite(PIN_HEATER, on ? HIGH : LOW);
+  heaterOn = on;
+  lastHeaterEdge = millis();
+  heaterEdgeSeen = true;
+}
+
+void updateHeaterOutput(uint32_t now) {
+  const uint32_t elapsed = now - heaterWindowStart;
+  if (elapsed >= HEATER_WINDOW_MS) {
+    heaterWindowStart += (elapsed / HEATER_WINDOW_MS) * HEATER_WINDOW_MS;
+  }
+  const uint32_t onTime = (uint32_t)heatPwm * HEATER_WINDOW_MS / 255;
+  const bool on = !BENCH_NO_RTD && !aborted && target > 0.0 &&
+                  now - heaterWindowStart < onTime;
+  setHeaterOutput(on);
+}
+
+bool heaterQuietForRtd(uint32_t now) {
+  return !heaterEdgeSeen || now - lastHeaterEdge >= RTD_SWITCH_QUIET_MS;
+}
+
+uint8_t readSettledRtdFaults() {
+  // Adafruit 1.6.2 temperature() switches bias off after its conversion.
+  // readFault() with no argument would immediately run the fast AUTO test.
+  // Preserve conversion faults, then run the complete wiring diagnostic with
+  // settled bias and a manual delay while the FORCE- switch is open.
+  const uint8_t conversionFaults = rtd.readFault(MAX31865_FAULT_NONE);
+  // The library already switched bias off. Reject a known bad conversion
+  // immediately rather than delaying the motor pause for another diagnostic.
+  if (conversionFaults) return conversionFaults;
+  rtd.enableBias(true);
+  delay(RTD_BIAS_SETTLE_MS);
+  rtd.readFault(MAX31865_FAULT_MANUAL_RUN);
+  delay(RTD_FAULT_SETTLE_MS);
+  rtd.readFault(MAX31865_FAULT_MANUAL_FINISH);
+  delay(RTD_FAULT_COMPLETE_MS);
+  // No clearFault() between conversion and diagnosis: neither set of fault
+  // bits may be discarded. MANUAL_RUN/FINISH returning zero is not a pass.
+  const uint8_t faults = conversionFaults | rtd.readFault(MAX31865_FAULT_NONE);
+  rtd.enableBias(false);
+  return faults;
+}
+
 void doAbort(const char *why, FeedStopReason reason) {
   if (aborted) return;
   stopManualFeed(reason);
@@ -336,12 +414,60 @@ void doAbort(const char *why, FeedStopReason reason) {
   target = 0.0;
   heatPwm = 0;
   lastValidHeatPwm = 0;
-  analogWrite(PIN_HEATER, 0);
+  setHeaterOutput(false);
+  runawayTracking = false;
   stepTimerStop();
   stepsLeft = 0;
   digitalWrite(PIN_EN, HIGH);     // release the motor
   strncpy(abortMsg, why, sizeof(abortMsg) - 1);
   Serial.print(F("ABORT: ")); Serial.println(abortMsg);
+}
+
+void recordRtdFault(uint8_t fault, uint32_t sampledAt) {
+  rtd.clearFault();
+  rtdSampleValid = false;
+  if (rtdFaultLatched) return;
+  // Track recovery for PID handling; only the rolling window confirms a fault.
+  if (rtdFaultRun < 255) ++rtdFaultRun;
+  rtdFaultTimes[rtdWindowNext] = sampledAt;
+  rtdWindowNext = (rtdWindowNext + 1) % RTD_WINDOW_FAULT_LIMIT;
+  if (rtdWindowCount < RTD_WINDOW_FAULT_LIMIT) ++rtdWindowCount;
+  const bool repeatedInWindow = rtdWindowCount == RTD_WINDOW_FAULT_LIMIT &&
+      sampledAt - rtdFaultTimes[rtdWindowNext] <= RTD_FAULT_WINDOW_MS;
+  if (repeatedInWindow) {
+    rtdFaultLatched = true;
+    rtdLastFault = fault;
+    if (rtdFaultCount < 65535) ++rtdFaultCount;
+    if (!aborted) {
+      doAbort("rtd_fault", STOP_RTD_FAULT);
+      ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        lastFeedStop = STOP_RTD_FAULT;
+      }
+    }
+  } else {
+    if (rtdFilteredCount < 65535) ++rtdFilteredCount;
+    rtdLastFilteredFault = fault;
+    handleRtdFault();
+  }
+}
+
+void checkHeaterRunaway(uint32_t now) {
+  if (aborted || target <= 0.0 || heatPwm <= RUNAWAY_PWM_MIN) {
+    runawayTracking = false;
+    return;
+  }
+  if (!runawayTracking) {
+    runawayTracking = true;
+    runawayStart = now;
+    runawayRef = tempC;
+  } else if (now - runawayStart >= RUNAWAY_MS) {
+    if (tempC - runawayRef < RUNAWAY_RISE) {
+      doAbort("no rise under full drive", STOP_HEATER_RUNAWAY);
+    } else {
+      runawayStart = now;
+      runawayRef = tempC;
+    }
+  }
 }
 
 // ---------------- commands ----------------
@@ -350,7 +476,7 @@ void reply(Print &out, const char *s) { out.println(s); }
 const __FlashStringHelper *feedStopReasonCode(FeedStopReason reason) {
   switch (reason) {
     case STOP_NONE: return F("none");
-    case STOP_RTD_FAULT: return F("rtd_fault");
+    case STOP_RTD_FAULT: return F("rtd");
     case STOP_TEMPERATURE_LOW: return F("temperature_low");
     case STOP_INVALID_TEMPERATURE: return F("invalid_temperature");
     case STOP_TEMPERATURE_JUMP: return F("temperature_jump");
@@ -390,10 +516,13 @@ void statusLine(Print &out) {
   out.print(F(" STOP_REASON=")); out.print(feedStopReasonCode(reason));
   out.print(F(" PAUSE=")); out.print(paused ? F("rtd_fault") : F("none"));
 #if BENCH_NO_RTD
-  out.print(F(" STATE=")); out.println(aborted ? abortMsg : "BENCH heater disabled");
+  out.print(F(" STATE=")); out.print(aborted ? abortMsg : "BENCH heater disabled");
 #else
-  out.print(F(" STATE=")); out.println(aborted ? abortMsg : "ok");
+  out.print(F(" STATE=")); out.print(aborted ? abortMsg : "ok");
 #endif
+  out.print(F(" RTDFILT=")); out.print(rtdFilteredCount);
+  if (rtdFilteredCount) { out.print(F("/0x")); out.print(rtdLastFilteredFault, HEX); }
+  out.println();
 }
 
 bool parseManualRate(const char *&args, float &rate) {
@@ -452,24 +581,24 @@ FeedStopReason manualTemperatureStopReason() {
   return STOP_NONE;
 }
 
-void startManualFeed(float rate, uint16_t duration, ManualFeedMode mode,
+bool startManualFeed(float rate, uint16_t duration, ManualFeedMode mode,
                      uint32_t token, Print &out) {
   if (manualTemperatureStopReason() != STOP_NONE) {
     reply(out, "ERR manual feed requires a valid, hot nozzle and target");
-    return;
+    return false;
   }
 
   // Round the period up, so Timer5 does not exceed the requested speed.
   const float ticks = ceilf(STEP_TIMER_HZ / (rate * stepsPerMM));
   if (!isfinite(ticks) || ticks < 41 || ticks > 65536.0) {
     reply(out, "ERR manual feed speed outside timer range for E-steps");
-    return;
+    return false;
   }
   const uint32_t period = (uint32_t)ticks;
   const int32_t steps = mode == MANUAL_LEASED ? -1 : (int32_t)((2000UL * duration) / period);
   if (steps == 0) {
     reply(out, "ERR JOG duration too short for one step");
-    return;
+    return false;
   }
   const float actualRate = STEP_TIMER_HZ / (ticks * stepsPerMM);
   bool started = false;
@@ -496,18 +625,19 @@ void startManualFeed(float rate, uint16_t duration, ManualFeedMode mode,
     }
   }
   reply(out, started ? "OK" : "ERR manual feed requires an idle motor, inactive gate, and fresh sensor");
+  return started;
 }
 
-void keepManualFeed(const char *args, Print &out) {
+bool keepManualFeed(const char *args, Print &out) {
   uint32_t token;
   if (!parseLeaseToken(args, token)) {
     reply(out, "ERR KEEP requires an eight-digit hex lease token");
-    return;
+    return false;
   }
   // leaseToken is changed only by an accepted start in this foreground loop.
   if (leaseToken != token) {
     reply(out, "ERR KEEP token mismatch");
-    return;
+    return false;
   }
   FeedStopReason reason = manualTemperatureStopReason();
   FeedStopReason pauseReason = STOP_NONE;
@@ -538,9 +668,10 @@ void keepManualFeed(const char *args, Print &out) {
   } else {
     reply(out, "ERR KEEP lease inactive");
   }
+  return renewed;
 }
 
-void handleCommand(char *line, Print &out) {
+bool handleCommand(char *line, Print &out) {
   while (*line == ' ') line++;
   char *end = line + strlen(line);
   while (end > line && end[-1] == ' ') *--end = '\0';
@@ -551,9 +682,10 @@ void handleCommand(char *line, Print &out) {
     float rate;
     uint16_t duration;
     if (parseManualRate(args, rate) && parseJogDuration(args, duration)) {
-      startManualFeed(rate, duration, MANUAL_TIMED, 0, out);
+      return startManualFeed(rate, duration, MANUAL_TIMED, 0, out);
     } else {
       reply(out, "ERR JOG requires 0.4-10 mm/s and 1-5000 ms");
+      return false;
     }
   }
   else if (strncmp(line, "FEED ", 5) == 0 || strcmp(line, "FEED") == 0) {
@@ -561,13 +693,14 @@ void handleCommand(char *line, Print &out) {
     float rate;
     uint32_t token;
     if (parseManualRate(args, rate) && parseLeaseToken(args, token)) {
-      startManualFeed(rate, FEED_LEASE_MS, MANUAL_LEASED, token, out);
+      return startManualFeed(rate, FEED_LEASE_MS, MANUAL_LEASED, token, out);
     } else {
       reply(out, "ERR FEED requires 0.4-10 mm/s and an eight-digit hex lease token");
+      return false;
     }
   }
   else if (strncmp(line, "KEEP ", 5) == 0 || strcmp(line, "KEEP") == 0) {
-    keepManualFeed(line + 4, out);
+    return keepManualFeed(line + 4, out);
   }
   else if (strcmp(line, "STOP") == 0) {
     stopManualFeed(STOP_OPERATOR);
@@ -576,19 +709,27 @@ void handleCommand(char *line, Print &out) {
   else if (strncmp(line, "SET", 3) == 0) {
 #if BENCH_NO_RTD
     reply(out, "ERR bench mode, heater disabled, no temperature sensor");
+    return false;
 #else
     float v = atof(line + 3);
-    if (aborted)                   { reply(out, "ERR aborted, send RESET"); return; }
-    if (!isfinite(v) || v < 0 || v > T_TARGET_MAX) { reply(out, "ERR setpoint out of range"); return; }
+    if (aborted)                   { reply(out, "ERR aborted, send RESET"); return false; }
+    if (!isfinite(v) || v < 0 || v > T_TARGET_MAX) { reply(out, "ERR setpoint out of range"); return false; }
     if (v < T_COLD_EXTRUDE) stopManualFeed(v == 0.0 ? STOP_HEAT_OFF : STOP_TARGET_LOW);
     target = v; iTerm = 0.0;
-    runawayStart = millis(); runawayRef = tempC;
+    if (v == 0.0) {
+      heatPwm = 0; lastValidHeatPwm = 0;
+      runawayTracking = false;
+      setHeaterOutput(false);
+    }
     reply(out, "OK");
 #endif
   }
   else if (strncmp(line, "OFF", 3) == 0) {
     stopManualFeed(STOP_HEAT_OFF);
-    target = 0.0; iTerm = 0.0; reply(out, "OK");
+    target = 0.0; iTerm = 0.0; heatPwm = 0; lastValidHeatPwm = 0;
+    runawayTracking = false;
+    setHeaterOutput(false);
+    reply(out, "OK");
   }
   else if (strncmp(line, "FAN", 3) == 0) {
     int v = atoi(line + 3);
@@ -598,10 +739,10 @@ void handleCommand(char *line, Print &out) {
     reply(out, "OK");
   }
   else if (line[0] == 'E' && line[1] == ' ') {
-    if (manualMode != MANUAL_INACTIVE) { reply(out, "ERR manual feed active"); return; }
-    if (aborted)               { reply(out, "ERR aborted"); return; }
-    if (!rtdSampleValid)       { reply(out, "ERR invalid temperature sample"); return; }
-    if (tempC < T_COLD_EXTRUDE) { reply(out, "ERR cold extrude blocked"); return; }
+    if (manualMode != MANUAL_INACTIVE) { reply(out, "ERR manual feed active"); return false; }
+    if (aborted)               { reply(out, "ERR aborted"); return false; }
+    if (!rtdSampleValid)       { reply(out, "ERR invalid temperature sample"); return false; }
+    if (tempC < T_COLD_EXTRUDE) { reply(out, "ERR cold extrude blocked"); return false; }
     float mm = atof(line + 2);
     digitalWrite(PIN_EN, LOW);
     setDir(mm >= 0);
@@ -612,12 +753,12 @@ void handleCommand(char *line, Print &out) {
     reply(out, "OK");
   }
   else if (strncmp(line, "COLDJOG", 7) == 0) {
-    if (manualMode != MANUAL_INACTIVE) { reply(out, "ERR manual feed active"); return; }
+    if (manualMode != MANUAL_INACTIVE) { reply(out, "ERR manual feed active"); return false; }
     // Bench test only. Turns the motor with the cold-extrude interlock bypassed,
     // so there must be NO FILAMENT loaded. Cold extrusion chews the drive gears.
-    if (aborted) { reply(out, "ERR aborted"); return; }
+    if (aborted) { reply(out, "ERR aborted"); return false; }
     float mm = atof(line + 7);
-    if (fabs(mm) > 50.0) { reply(out, "ERR coldjog limited to 50 mm"); return; }
+    if (fabs(mm) > 50.0) { reply(out, "ERR coldjog limited to 50 mm"); return false; }
     digitalWrite(PIN_EN, LOW);
     setDir(mm >= 0);
     noInterrupts();
@@ -627,19 +768,30 @@ void handleCommand(char *line, Print &out) {
     reply(out, "OK coldjog, no filament should be loaded");
   }
   else if (strncmp(line, "ESTEP", 5) == 0) {
-    if (manualMode != MANUAL_INACTIVE) { reply(out, "ERR manual feed active"); return; }
+    if (manualMode != MANUAL_INACTIVE) { reply(out, "ERR manual feed active"); return false; }
     float v = atof(line + 5);
     if (v > 10 && v < 5000) { stepsPerMM = v; reply(out, "OK"); }
-    else reply(out, "ERR out of range");
+    else { reply(out, "ERR out of range"); return false; }
   }
+  else if (strcmp(line, "NETSTATUS") == 0) net.status(out);
   else if (strncmp(line, "STATUS", 6) == 0) statusLine(out);
   else if (strncmp(line, "RESET", 5) == 0) {
+    if (KukaThermal::loopGuardTripped()) {
+      const bool fresh = rtdSampleValid && millis() - lastGoodRtd < MANUAL_SENSOR_MAX_AGE_MS;
+      if (!actuatorsIdle() || !fresh || !KukaThermal::resetLoopGuard(fresh)) {
+        reply(out, "ERR RESET requires fresh temperature and all actuators off");
+        return false;
+      }
+    }
     stopManualFeed(STOP_RESET);
     rtdSampleValid = false;
     aborted = false; abortMsg[0] = 0; iTerm = 0.0; rtdFaultRun = 0;
+    rtdWindowCount = 0; rtdWindowNext = 0; rtdFaultLatched = false;
+    runawayTracking = false;
     reply(out, "OK");
   }
-  else reply(out, "ERR unknown");
+  else { reply(out, "ERR unknown"); return false; }
+  return true;
 }
 
 void readCommands(Stream &stream, char *buffer, uint8_t &length, bool &overflow) {
@@ -664,34 +816,14 @@ void readCommands(Stream &stream, char *buffer, uint8_t &length, bool &overflow)
   }
 }
 
-void serviceEthernet() {
-  // Keep partial commands between loop passes without waiting for more bytes.
-  if (!ethernetClient) {
-    ethernetClient = server.available();
-    if (!ethernetClient) return;
-    ethernetClient.setConnectionTimeout(2);
-    ethernetStarted = millis();
-    ethernetLen = 0;
-    ethernetOverflow = false;
-  }
-  if (!ethernetClient.connected() || millis() - ethernetStarted >= 200) {
-    ethernetClient.stop();
-    return;
-  }
-  readCommands(ethernetClient, ethernetBuf, ethernetLen, ethernetOverflow);
-}
-
 // ---------------- setup ----------------
 void setup() {
   pinMode(PIN_STEP, OUTPUT);   digitalWrite(PIN_STEP, LOW);
   pinMode(PIN_DIR, OUTPUT);    setDir(true);
   pinMode(PIN_EN, OUTPUT);     digitalWrite(PIN_EN, HIGH);   // disabled at boot
-  pinMode(PIN_HEATER, OUTPUT); analogWrite(PIN_HEATER, 0);
+  pinMode(PIN_HEATER, OUTPUT); digitalWrite(PIN_HEATER, LOW);
   pinMode(PIN_FAN, OUTPUT);    analogWrite(PIN_FAN, 0);
   pinMode(PIN_GATE, INPUT_PULLUP);   // no external pull-up fitted
-  pinMode(53, OUTPUT);              // required for SPI master mode on the Mega
-  pinMode(10, OUTPUT); digitalWrite(10, HIGH);   // W5100 CS idle high
-  pinMode(4,  OUTPUT); digitalWrite(4,  HIGH);   // shield SD card CS idle high
 
   Serial.begin(115200);
   Serial.println(F("extruder node starting"));
@@ -703,6 +835,8 @@ void setup() {
   Serial.println(F("*****************************************************"));
 #endif
 
+  // Configure the Ethernet device while the RTD and SD chip selects are idle.
+  net.begin(MAC, IP, 8888);
   rtd.begin(MAX31865_2WIRE);
 
   TCCR5A = 0; TCCR5B = 0; TIMSK5 = 0;
@@ -713,10 +847,6 @@ void setup() {
     inhibitAnalogGate = gateOpen;
   }
 
-  Ethernet.begin(MAC, IP);
-  server.begin();
-  Serial.print(F("listening on ")); Serial.print(Ethernet.localIP()); Serial.println(F(":8888"));
-
 #if BENCH_NO_RTD
   tempC = 25.0;                 // fake, keeps the cold-extrude interlock armed
 #else
@@ -725,14 +855,30 @@ void setup() {
 #endif
   tempPrev = tempC;
   lastPid = millis();
+  KukaThermal::beginLoopGuard(PIN_HEATER, PIN_EN, PIN_STEP, 1000);
 }
 
 // ---------------- loop ----------------
 void loop() {
   uint32_t now = millis();
+  if (KukaThermal::loopGuardTripped()) {
+    doAbort("loop_stall", STOP_ABORTED);
+    target = 0.0; heatPwm = 0; lastValidHeatPwm = 0;
+    setHeaterOutput(false);
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+      stepTimerStop();
+      stepsLeft = 0;
+    }
+    digitalWrite(PIN_EN, HIGH);
+    digitalWrite(PIN_STEP, LOW);
+  }
+  updateHeaterOutput(now);
 
   // --- temperature + PID at 4 Hz ---
-  if (now - lastPid >= 250) {
+  // Normal heater edges occur only in this foreground loop, so conversion
+  // and the settled diagnostic share one quiet period. The library conversion
+  // plus bounded diagnostic waits leave interrupts and motor watchdogs active.
+  if (now - lastPid >= 250 && heaterQuietForRtd(now)) {
     float dt = (now - lastPid) / 1000.0;
     lastPid = now;
     bool validSample = false;
@@ -748,20 +894,10 @@ void loop() {
     stopManualFeed(STOP_INVALID_TEMPERATURE);
 #else
     float t = rtd.temperature(RNOMINAL, RREF);
-    uint8_t fault = rtd.readFault();
+    const uint32_t convertedAt = millis();
+    uint8_t fault = readSettledRtdFaults();
     if (fault) {
-      if (rtdFaultRun < HEATER_RTD_FAULT_LIMIT) ++rtdFaultRun;
-      handleRtdFault();
-      heatPwm = 0;
-      analogWrite(PIN_HEATER, 0);
-      rtd.clearFault();
-      rtdLastFault = fault;
-      if (rtdFaultCount < 65535) rtdFaultCount++;
-      if (rtdFaultRun == HEATER_RTD_FAULT_LIMIT && !aborted) {
-        char m[40];
-        snprintf(m, sizeof(m), "RTD fault 0x%02X", fault);
-        doAbort(m, STOP_RTD_FAULT);
-      }
+      recordRtdFault(fault, millis());
       // faulted read is not trusted: keep the last good tempC
     } else {
       rtdFaultRun = 0;
@@ -777,7 +913,8 @@ void loop() {
         tempPrev = t; tempC = t;
         rtdSampleValid = true;
         validSample = true;
-        sampledAt = millis();
+        // Diagnostic settling must not make an older conversion look newer.
+        sampledAt = convertedAt;
         ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
           if (!manualPaused) lastGoodRtd = sampledAt;
         }
@@ -786,16 +923,6 @@ void loop() {
 
     if (tempC > T_ABORT) doAbort("over temperature", STOP_OVER_TEMPERATURE);
 #endif
-
-    if (validSample) {
-      // A bad sample cuts the output without resetting the runaway baseline.
-      if (!aborted && target > 0 && lastValidHeatPwm > 200) {
-        if (now - runawayStart > RUNAWAY_MS) {
-          if (tempC - runawayRef < RUNAWAY_RISE) doAbort("no rise under full drive", STOP_HEATER_RUNAWAY);
-          runawayStart = now; runawayRef = tempC;
-        }
-      } else { runawayStart = now; runawayRef = tempC; }
-    }
 
     // Run the hard thermal checks above before re-enabling a paused driver.
     if (validSample && manualPaused) resumeManualAfterRtdSample(sampledAt);
@@ -817,8 +944,9 @@ void loop() {
 #if BENCH_NO_RTD
     heatPwm = 0;                       // belt and braces, never drive the heater
 #endif
-    analogWrite(PIN_HEATER, heatPwm);
   }
+  checkHeaterRunaway(millis());
+  updateHeaterOutput(millis());
 
   // --- extrusion gate + rate at 50 Hz ---
   if (manualMode == MANUAL_INACTIVE && now - lastRate >= 20) {
@@ -851,7 +979,9 @@ void loop() {
   readCommands(Serial, inBuf, inLen, serialOverflow);
 
   // --- ethernet ---
-  serviceEthernet();
+  net.poll(handleCommand);
+  net.retryIfIdle(actuatorsIdle());
 
   if (now - lastReport >= 2000) { lastReport = now; statusLine(Serial); }
+  KukaThermal::kickLoopGuard();
 }

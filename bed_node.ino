@@ -21,8 +21,9 @@
     actually protects you. Do not run this bed unattended.
 */
 
-#include <SPI.h>
-#include <Ethernet.h>
+#include <KukaThermal.h>
+#include <ctype.h>
+#include <stdlib.h>
 
 // ---------------- pins ----------------
 const uint8_t PIN_SSR   = 8;
@@ -57,7 +58,8 @@ const uint32_t WINDOW_MS = 1000;   // SSR switches at zero crossing, keep this s
 // ---------------- network ----------------
 byte      MAC[]  = { 0xDE, 0xAD, 0xBE, 0xEF, 0xBE, 0x11 };
 IPAddress IP(192, 168, 1, 11);
-EthernetServer server(8888);
+KukaThermal::CooperativeEthernet net;
+KukaThermal::HeaterLease heaterLease(8000);
 
 // ---------------- state ----------------
 float    target    = 0.0;
@@ -68,6 +70,7 @@ float    lastErr   = 0.0;
 float    duty      = 0.0;         // 0..1
 bool     aborted   = false;
 char     abortMsg[48] = "";
+const char *stopReason = "none";
 
 uint32_t windowStart   = 0;
 uint32_t lastPid       = 0;
@@ -77,6 +80,16 @@ float    runawayRef    = 0.0;
 
 char     inBuf[32];
 uint8_t  inLen = 0;
+bool serialOverflow = false;
+uint32_t serialFrameStarted = 0;
+
+void stopHeat(const char *reason) {
+  target = 0.0;
+  duty = 0.0;
+  iTerm = 0.0;
+  digitalWrite(PIN_SSR, LOW);
+  stopReason = reason;
+}
 
 // ---------------- temperature ----------------
 float readTempC() {
@@ -96,12 +109,10 @@ float readTempC() {
 }
 
 // ---------------- abort ----------------
-void doAbort(const char *why) {
+void doAbort(const char *why, const char *reason) {
   if (aborted) return;
   aborted = true;
-  target = 0.0;
-  duty = 0.0;
-  digitalWrite(PIN_SSR, LOW);
+  stopHeat(reason);
   strncpy(abortMsg, why, sizeof(abortMsg) - 1);
   Serial.print(F("ABORT: ")); Serial.println(abortMsg);
 }
@@ -113,52 +124,127 @@ void statusLine(Print &out) {
   out.print(F("T=")); out.print(tempC, 1);
   out.print(F(" SET=")); out.print(target, 1);
   out.print(F(" DUTY=")); out.print(duty * 100.0, 0);
-  out.print(F(" STATE=")); out.println(aborted ? abortMsg : "ok");
+  out.print(F(" STATE=")); out.print(aborted ? abortMsg : "ok");
+  out.print(F(" LEASE=")); out.print(heaterLease.active() ? 1 : 0);
+  out.print(F(" STOP_REASON=")); out.println(stopReason);
 }
 
-void handleCommand(char *line, Print &out) {
+bool handleCommand(char *line, Print &out) {
+  // A completed frame and an exact, accepted command renew the lease.
+  if (KukaThermal::loopGuardTripped()) doAbort("loop stall", "loop_stall");
+  if (heaterLease.expire() && !aborted) stopHeat("lease");
   while (*line == ' ') line++;
+  char *end = line + strlen(line);
+  while (end > line && end[-1] == ' ') *--end = '\0';
   for (char *p = line; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
 
-  if (strncmp(line, "SET", 3) == 0) {
-    float v = atof(line + 3);
-    if (aborted)              { reply(out, "ERR aborted, send RESET"); return; }
-    if (v < 0 || v > T_TARGET_MAX) { reply(out, "ERR setpoint out of range"); return; }
+  if (strncmp(line, "SET ", 4) == 0) {
+    char *after;
+    const char *argument = line + 4;
+    float v = strtod(argument, &after);
+    const bool converted = after != argument;
+    while (*after == ' ') ++after;
+    if (!converted || *after || !isfinite(v) || v < 0 || v > T_TARGET_MAX) {
+      reply(out, "ERR setpoint out of range"); return false;
+    }
+    if (aborted || KukaThermal::loopGuardTripped()) {
+      reply(out, "ERR aborted, send RESET"); return false;
+    }
+    heaterLease.renew();
     target = v;
     iTerm = 0.0;
     runawayStart = millis();
     runawayRef = tempC;
+    stopReason = v > 0 ? "none" : "operator";
+    if (v == 0) stopHeat("operator");
     reply(out, "OK");
+    return true;
   }
-  else if (strncmp(line, "OFF", 3) == 0)    { target = 0.0; iTerm = 0.0; reply(out, "OK"); }
-  else if (strncmp(line, "STATUS", 6) == 0) { statusLine(out); }
-  else if (strncmp(line, "RESET", 5) == 0)  { aborted = false; abortMsg[0] = 0; iTerm = 0.0; reply(out, "OK"); }
-  else                                      { reply(out, "ERR unknown"); }
+  if (strcmp(line, "OFF") == 0) {
+    heaterLease.renew();
+    if (!aborted && !KukaThermal::loopGuardTripped()) stopHeat("operator");
+    else { target = 0; duty = 0; iTerm = 0; digitalWrite(PIN_SSR, LOW); }
+    reply(out, "OK");
+    return true;
+  }
+  if (strcmp(line, "STATUS") == 0) {
+    heaterLease.renew();
+    statusLine(out);
+    return true;
+  }
+  if (strcmp(line, "NETSTATUS") == 0) {
+    heaterLease.renew();
+    net.status(out);
+    return true;
+  }
+  if (strcmp(line, "RESET") == 0) {
+    const float sample = readTempC();
+    const bool valid = isfinite(sample) && sample >= T_SENSOR_MIN &&
+                       sample <= T_ABORT;
+    target = 0; duty = 0; iTerm = 0; digitalWrite(PIN_SSR, LOW);
+    if (!valid || !KukaThermal::resetLoopGuard(valid)) {
+      reply(out, "ERR invalid temperature sample"); return false;
+    }
+    tempC = sample;
+    tempPrev = sample;
+    aborted = false;
+    abortMsg[0] = 0;
+    stopReason = "none";
+    heaterLease.renew();
+    reply(out, "OK");
+    return true;
+  }
+  reply(out, "ERR unknown");
+  return false;
+}
+
+void readSerialCommands() {
+  if ((inLen || serialOverflow) &&
+      static_cast<uint32_t>(millis() - serialFrameStarted) >= 500) serialOverflow = true;
+  for (uint8_t count = 0; count < 32 && Serial.available(); ++count) {
+    const char value = static_cast<char>(Serial.read());
+    if (value == '\n' || value == '\r') {
+      if (serialOverflow) reply(Serial, "ERR invalid or overlong command");
+      else if (inLen) {
+        inBuf[inLen] = '\0';
+        handleCommand(inBuf, Serial);
+      }
+      inLen = 0;
+      serialOverflow = false;
+    } else {
+      if (!inLen && !serialOverflow) serialFrameStarted = millis();
+      if (value < 32 || value > 126 || inLen >= sizeof(inBuf) - 1)
+        serialOverflow = true;
+      else if (!serialOverflow) inBuf[inLen++] = value;
+    }
+  }
 }
 
 // ---------------- setup ----------------
 void setup() {
-  pinMode(PIN_SSR, OUTPUT);
   digitalWrite(PIN_SSR, LOW);
-  pinMode(53, OUTPUT);           // required for SPI master mode on the Mega
+  pinMode(PIN_SSR, OUTPUT);
 
   Serial.begin(115200);
   Serial.println(F("bed node starting"));
 
-  Ethernet.begin(MAC, IP);
-  server.begin();
-  Serial.print(F("listening on ")); Serial.print(Ethernet.localIP()); Serial.println(F(":8888"));
+  net.begin(MAC, IP, 8888);
+  net.status(Serial);
 
   tempC = readTempC();
   if (isnan(tempC)) tempC = 20.0;
   tempPrev = tempC;
   windowStart = millis();
   lastPid = millis();
+  KukaThermal::beginLoopGuard(PIN_SSR);
 }
 
 // ---------------- loop ----------------
 void loop() {
   uint32_t now = millis();
+
+  if (KukaThermal::loopGuardTripped()) doAbort("loop stall", "loop_stall");
+  if (heaterLease.expire() && !aborted) stopHeat("lease");
 
   // --- PID at 4 Hz ---
   if (now - lastPid >= 250) {
@@ -168,19 +254,20 @@ void loop() {
     float t = readTempC();
 
     if (isnan(t) || t < T_SENSOR_MIN || t > T_SENSOR_MAX) {
-      doAbort("sensor fault");
+      doAbort("sensor fault", "sensor_fault");
     } else {
-      if (fabs(t - tempPrev) > T_JUMP_ABORT) doAbort("temperature jump");
+      if (fabs(t - tempPrev) > T_JUMP_ABORT) doAbort("temperature jump", "temperature_jump");
       tempPrev = t;
       tempC = t;
     }
 
-    if (tempC > T_ABORT) doAbort("over temperature");
+    if (tempC > T_ABORT) doAbort("over temperature", "over_temperature");
 
     // thermal runaway: driving hard and nothing is happening
     if (!aborted && target > 0 && duty > 0.8) {
       if (now - runawayStart > RUNAWAY_MS) {
-        if (tempC - runawayRef < RUNAWAY_RISE) doAbort("no rise under full drive");
+        if (tempC - runawayRef < RUNAWAY_RISE)
+          doAbort("no rise under full drive", "heater_runaway");
         runawayStart = now;
         runawayRef = tempC;
       }
@@ -189,7 +276,7 @@ void loop() {
       runawayRef = tempC;
     }
 
-    if (aborted || target <= 0.0) {
+    if (aborted || KukaThermal::loopGuardTripped() || target <= 0.0 || !heaterLease.active()) {
       duty = 0.0;
       iTerm = 0.0;
     } else {
@@ -209,34 +296,15 @@ void loop() {
 
   // --- slow PWM window ---
   if (now - windowStart >= WINDOW_MS) windowStart += WINDOW_MS;
-  bool on = (!aborted) && (duty > 0.01) && ((now - windowStart) < (uint32_t)(duty * WINDOW_MS));
+  bool on = (!aborted) && !KukaThermal::loopGuardTripped() && heaterLease.active() &&
+            (duty > 0.01) && ((now - windowStart) < (uint32_t)(duty * WINDOW_MS));
   digitalWrite(PIN_SSR, on ? HIGH : LOW);
 
-  // --- serial commands ---
-  while (Serial.available()) {
-    char c = Serial.read();
-    if (c == '\n' || c == '\r') {
-      if (inLen) { inBuf[inLen] = 0; handleCommand(inBuf, Serial); inLen = 0; }
-    } else if (inLen < sizeof(inBuf) - 1) inBuf[inLen++] = c;
-  }
-
-  // --- ethernet commands ---
-  EthernetClient client = server.available();
-  if (client) {
-    char buf[32]; uint8_t n = 0;
-    uint32_t t0 = millis();
-    while (client.connected() && millis() - t0 < 200) {
-      while (client.available()) {
-        char c = client.read();
-        if (c == '\n' || c == '\r') {
-          if (n) { buf[n] = 0; handleCommand(buf, client); n = 0; }
-        } else if (n < sizeof(buf) - 1) buf[n++] = c;
-        t0 = millis();
-      }
-    }
-    client.stop();
-  }
+  readSerialCommands();
+  net.poll(handleCommand);
+  net.retryIfIdle(target == 0 && duty == 0 && digitalRead(PIN_SSR) == LOW);
 
   // --- status every 2 s ---
   if (now - lastReport >= 2000) { lastReport = now; statusLine(Serial); }
+  KukaThermal::kickLoopGuard();
 }

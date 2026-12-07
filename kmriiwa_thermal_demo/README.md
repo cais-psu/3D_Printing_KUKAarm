@@ -1,76 +1,90 @@
-# Heated Bed and Nozzle Control
+# Heated bed and nozzle control
 
-The Python console reads two Arduino controllers and sets heater targets, fan PWM, and filament feed. It runs on Ubuntu with Python 3. Ethernet uses the Python standard library. USB requires `python3-serial`. The ROS workspace is optional.
+The nozzle now runs approved revision `8774efefebb827bc72b6c854ee2ec572e6c58946` from the `firmware-fixes` branch; the bed remains at `117fef51761607cdc6549ce0304adc2e8ed67e03`. Both installed images were verified by avrdude. Read the [review and acceptance guide](docs/FIRMWARE_REVIEW_20261204.md) for the original backups, version history and acceptance status. The matching console and firmware source have been synchronized to `/home/yfl/CAIS_WS/src/kmriiwa_thermal_demo` and SHA256-verified. Desktop command publication is tracked separately.
 
-## Flash the Arduino boards
+This revision starts from the last verified deployed nozzle source containing `* Ethernet attempt=...` and `NETSTATUS`, rather than the older November 13 sketch. Baseline hashes and verification limits are recorded in the guide.
 
-The sketches target the **Arduino Mega 2560** with a **W5100 Ethernet shield**. The bed uses a 100 kΩ NTC thermistor. The nozzle sketch uses a two-wire PT1000 and a MAX31865 breakout with a 4.3 kΩ reference resistor. The sketch headers list the pin assignments. Confirm that the sensor, heater outputs, independent thermal cutoffs, and external gate match the hardware before energizing the heaters.
+**Installed nozzle threshold:** the fifth faulty conversion within a rolling three-second window confirms an RTD fault. The approved image was uploaded and readback-verified. Post-boot STATUS reported STATE=ok with heating/feed outputs zero. Read [the threshold change and upload record](docs/RTD_5_IN_3S_20261204.md). No heating or feed test was started during this upload.
 
-1. Install the **Arduino AVR Boards** core and the **Ethernet** and **Adafruit MAX31865 library** libraries in Arduino IDE. Install Adafruit BusIO if prompted.
-2. Set the heater targets to zero, verify zero output, close the thermal console, and turn off the external extrusion gate before uploading.
-3. Open [the updated nozzle sketch](firmware/extruder_node/extruder_node.ino). Select **Arduino Mega or Mega 2560** and the USB port for the nozzle board, then upload. For the bed, copy [bed_node.ino](../bed_node.ino) into a folder named `bed_node`, open the copy in Arduino IDE, and select the bed board's port before uploading.
-4. Close the IDE serial monitor, start the console, and verify that both boards report plausible temperatures and zero heater targets. The updated nozzle reports `Continuous feed supported` in `status nozzle`.
+**Installed RTD diagnostic-timing update:** the nozzle now uses an explicitly settled manual MAX31865 wiring diagnostic instead of the library's implicit fast automatic diagnostic after bias-off. The 26,334-byte application passed avrdude readback verification; post-boot STATE=ok and all heating/feed outputs were zero. All fault bits and existing shutdown guards remain active. No hot/motor validation was started during upload. See [diagnostic timing, upload evidence and validation limits](docs/RTD_DIAGNOSTIC_TIMING_20261207.md).
 
-For a build check with Arduino CLI and the same core and libraries installed, run this from `kmriiwa_thermal_demo/`:
+## Firmware and build
+
+Canonical sketches: [extruder_node](firmware/extruder_node/extruder_node.ino) and [bed_node](firmware/bed_node/bed_node.ino). Both use the bundled [KukaThermal library](firmware/libraries/KukaThermal). The nozzle also uses Adafruit MAX31865 1.6.2 and Adafruit BusIO 1.17.4. The transport supports **W5100 on Arduino Mega 2560**; it is not a W5500 driver.
+
+From the repository root:
 
 ```bash
-arduino-cli compile --fqbn arduino:avr:mega:cpu=atmega2560 firmware/extruder_node
+arduino-cli compile --fqbn arduino:avr:mega:cpu=atmega2560 \
+  --libraries kmriiwa_thermal_demo/firmware/libraries \
+  kmriiwa_thermal_demo/firmware/bed_node
+arduino-cli compile --fqbn arduino:avr:mega:cpu=atmega2560 \
+  --libraries kmriiwa_thermal_demo/firmware/libraries \
+  kmriiwa_thermal_demo/firmware/extruder_node
 ```
 
-[Arduino CLI setup](https://arduino.github.io/arduino-cli/latest/getting-started/)
+The [build utility](../tools/compile_firmware.py) records logs, source hashes and HEX hashes without opening a port or uploading firmware.
 
-## Connect from Ubuntu
+## Source firmware behavior
 
-The default configuration uses the addresses set by the sketches. Put Ubuntu and both boards on the same Ethernet network. With the defaults below, use a free host address on `192.168.1.0/24`, such as `192.168.1.2/24`. If you change a board address, update the sketch and the console configuration together.
+| Change | Result |
+| --- | --- |
+| RTD filter | Clear/discard faulted conversions. Five faults within a rolling three-second window latch `STATE=rtd_fault`, zero target/output and set `STOP_REASON=rtd`. |
+| RTD counters | `RTDERR` counts confirmed episodes. Appended `RTDFILT` counts unconfirmed filtered samples. Totals survive RESET until power cycling. |
+| Heater switching | One-second nonblocking D11 window; PWM still means 0–255 PID demand. RTD conversion begins at least 30 ms after a heater edge. Fan D12 PWM remains independent. |
+| Nozzle runaway | Demand above 80% for 20 seconds with less than 2°C rise latches heat off with `STOP_REASON=runaway`. Existing range/jump/overtemperature checks remain. |
+| Bed lease | Eight seconds without an accepted complete command turns heat off. A late STATUS cannot restore the target or clear `STOP_REASON=lease`. |
+| TCP | Four cooperative W5100 socket state machines; one command/reply per connection. Silent/partial peers expire in 500 ms. Chip-command, transmit-space, send and close waits have deadlines. |
+| Foreground stall | Independent Timer2 forces heater off and disables nozzle drive after approximately one second without loop progress. The trip is latched until a valid explicit RESET. |
+| Startup | Outputs off, shared SPI devices deselected, 500 ms before SPI, three bounded chip/IP/MAC checks. Later reinitialization requires inactive actuators. |
 
-| Device | Default endpoint | Console target limit |
-| --- | --- | --- |
-| `bed` | `tcp://192.168.1.11:8888` | 60 °C |
-| `nozzle` | `tcp://192.168.1.10:8888` | 230 °C |
+The bed command-silence test passed on this revision: after nine seconds without a command, target and duty were zero with `STOP_REASON=lease`, and later STATUS did not restore heating. The revision-2 communication run failed at 6.0853 seconds after a nozzle transaction reset (`ConnectionResetError 104`); the bed replied in the same cycle. Both outputs were confirmed zero after cleanup. The 215°C nozzle test was not started. Electrical noise rejection, repeated physical cold starts, ten-minute communication stability and a 215±3°C hold remain unverified hardware acceptance items.
 
-The console target limits come from [devices.ethernet.json](config/devices.ethernet.json). Set limits appropriate for the installed hardware and use the filament manufacturer's temperature guidance.
+## Console
 
-Run these commands from the repository root. Start with the read-only console. After verifying the board roles and temperature feedback, use the second command to open a control session.
+The console needs no ROS Master. This branch's parser accepts both previous replies and the added diagnostic fields. The old parser treated everything after STATE as state text; the matching parser is now installed and hash-verified in the active Ubuntu package. Do not use an older Python parser with these boards. Do not open a second console while a hardware acceptance phase is running. Read-only launch from the repository root:
 
 ```bash
 python3 kmriiwa_thermal_demo/scripts/thermal_demo.py --read-only
-python3 kmriiwa_thermal_demo/scripts/thermal_demo.py
 ```
 
-Use `--config PATH` to select an alternate configuration. Custom configurations are read-only unless you add `--control`. For USB, install `python3-serial` and use `--usb` to discover compatible Mega boards. Add `--control` to enable writes. The [serial example](config/devices.example.json) uses placeholder USB IDs and an 80 °C nozzle limit for initial heating checks. Set the correct port IDs and verify the limits for your equipment before use. Opening a serial port can reset the board.
+Current matching Ubuntu console:
 
-## Console commands
+```bash
+cd /home/yfl/CAIS_WS/src/kmriiwa_thermal_demo
+python3 scripts/thermal_demo.py --read-only
+```
 
-| Command | What it does |
+Omit `--read-only` for the default Ethernet control session. `--config PATH` and `--usb` remain read-only unless `--control` is explicit. Opening USB can reset the Arduino; connect only with equipment stopped.
+
+| Command | Purpose |
 | --- | --- |
-| `devices` | Shows configured devices, addresses, and target limits. |
-| `status all` | Shows temperatures, targets, heater output, and board state. Use `status nozzle` for feed and RTD details. |
-| `watch all` | Refreshes status each second. Press Ctrl+C to return to the prompt. |
-| `temp bed 40` | Sets the bed target to 40 °C. |
-| `temp nozzle 130` | Sets the nozzle target to 130 °C for a heating check. |
-| `fan nozzle 35` | Sets nozzle fan PWM to 35%. The console displays PWM, with no RPM measurement. |
-| `feed nozzle 1.5` | Requests continuous filament feed at 1.5 mm/s. |
-| `feed nozzle 1.5 2` | Requests a two-second jog at 1.5 mm/s. |
-| `feed nozzle 0` | Stops manual feed and checks the board response. |
-| `off all` | Turns off heating and stops manual feed. The fan keeps its current setting. |
-| `quit` | Stops manual feed and turns off the heaters set in this session before exiting. |
+| `status all` | Read temperatures, targets, demands and diagnostics. |
+| `watch all` | Read every second; Ctrl+C returns to the prompt. |
+| `temp bed 40` | Set a 40°C bed target. Continue watch/other valid commands within eight seconds. |
+| `temp nozzle 215` | Set nozzle temperature within the configured 230°C limit. |
+| `fan nozzle 35` | Command 35% fan PWM; this is not measured fan RPM. |
+| `feed nozzle 1.5` | Continuous feed while the console renews the 1.5-second manual lease. |
+| `feed nozzle 1.5 2` | Two-second timed feed. |
+| `feed nozzle 0` | Stop manual feed. |
+| `off all` | Stop heat and nozzle manual feed; retain fan setting. |
+| `quit` | Stop manual feed/heaters started in this session and exit. |
 
-Manual feed accepts 0.4–10 mm/s, with an optional whole-number duration of 1–5 seconds. It requires an inactive external gate, valid temperature feedback, and a measured nozzle temperature and target of at least 170 °C. The displayed feed rate is the controller's commanded rate. Use a filament travel measurement to verify actual feed. Keep the console open for continuous feed. If the board goes 1.5 seconds without a valid keepalive, it stops manual feed.
+Configured limits remain bed 60°C/nozzle 230°C. Manual feed needs measured and target temperature at least 170°C, fresh valid sensing and an inactive external gate. A filtered RTD sample still pauses leased feed immediately; resume needs a new valid sample within the existing 500 ms window and a live lease. Timed feed stops on its first invalid sample; external analog feed remains inhibited on invalid samples. Confirmed RTD faults now stop/latch earlier than the former five-/ten-fault thresholds.
 
-The nozzle sketch retains the original cell's active-low gate on D18 and analog rate input on A0. The KMR iiwa circle demo does not drive these inputs.
+Nozzle LEASE indicates support for its manual-feed lease. Bed LEASE indicates a recent valid command window, not heater-on state. STATUS renews the bed window but never restores an expired target. Do not poll during the eight-second silence test.
 
-When finished, run `feed nozzle 0`, `off all`, and `status all` to verify zero heater targets and output, then enter `quit`. If a command times out, check the board state before retrying. Check the equipment directly if the console cannot confirm shutdown.
+## Addresses and protocol
 
-## RTD fault response
+Endpoints remain nozzle `192.168.1.10:8888` / `de:ad:be:ef:be:10`, bed `192.168.1.11:8888` / `de:ad:be:ef:be:11`. Existing Ubuntu uses `192.168.1.2/24`; this firmware update does not alter network configuration.
 
-| Condition | Firmware response |
-| --- | --- |
-| First reported RTD fault | Immediately pauses continuous manual feed, stops timed jogs, and sets heater PWM to zero. |
-| Fresh valid sample before 500 ms | Resumes continuous feed only if the measured temperature and target are each at least 170 °C, the external gate is off, and the console lease is active. |
-| Valid sample at or after 500 ms | Ends the paused feed session with `sensor_stale`. Starting again requires a new feed command. |
-| Five consecutive RTD faults | Ends the manual feed session with `rtd_fault`. |
-| Ten consecutive RTD faults | Clears the nozzle target and latches heating off until reset. |
+Existing valid commands/replies remain compatible. New fields follow the original STATE value. The Python parser also preserves old multiword error states.
 
-Heater output stays at zero during faulted samples. With a valid reading, heater control can resume if the board has not latched an abort. The firmware also checks out-of-range temperatures, sudden temperature jumps, overtemperature, and failure to heat under high output. The external analog feed is inhibited during invalid readings and follows its gate again once temperature feedback passes the checks. Use `status nozzle` to see the cumulative RTD fault count and the last manual feed stop reason. Investigate repeated faults before resetting the controller.
+```text
+T=23.2 SET=0.0 PWM=0 GATE=0 FEED=0.00 FAN=0 RTDERR=0 JOG=1 LEASE=1 ACTIVE=0.000 STOP_REASON=none PAUSE=none STATE=ok RTDFILT=2/0x10
+T=14.4 SET=0.0 DUTY=0 STATE=ok LEASE=1 STOP_REASON=lease
+```
 
-See [COMMANDS.txt](COMMANDS.txt) for a copyable console reference.
+NETSTATUS retains its `* NET` prefix, uptime, readiness, retry count, cached chip classification, fresh IP/MAC and expected IP fields. Original W5100 LINK can legitimately report unknown; use a fresh application reply to check connectivity.
+
+For the explicitly requested onsite bed-only diagnostic, use [bed reset and supervised 40 C commands](docs/BED_40C_CHECK_EN.md). This leaves all firmware protections enabled and does not change the nozzle firmware.
