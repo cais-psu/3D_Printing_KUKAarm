@@ -32,6 +32,11 @@ const uint8_t kClosed = 0x00;
 const uint8_t kInit = 0x13;
 const uint8_t kListening = 0x14;
 const uint8_t kSynReceived = 0x16;
+// Sn_SR 0x11 (SOCK_ARP): the W5100 is resolving the peer's MAC while it
+// accepts or answers a connection. It is transient, like SYN_RECV. Closing
+// on it sent a TCP reset to about 2-4 % of new connections (ECONNRESET at
+// the client, measured 2026-12-07 with per-site close counters).
+const uint8_t kArp = 0x11;
 const uint8_t kEstablished = 0x17;
 const uint8_t kPeerClosed = 0x1c;
 const uint8_t kSendOk = 0x10;
@@ -223,7 +228,16 @@ void CooperativeEthernet::status(Print &out) {
       out.print(actualMac[index], HEX);
     }
   } else out.print(F("unavailable MAC=unavailable"));
-  out.print(F(" EXPECTED=")); out.println(ip_);
+  out.print(F(" EXPECTED=")); out.print(ip_);
+  out.print(F(" CLOSES="));
+  for (uint8_t site = 1; site < sizeof(closes_) / sizeof(closes_[0]); ++site) {
+    if (site > 1) out.print(',');
+    out.print(closes_[site]);
+  }
+  out.print(F(" LAST_CLOSE=")); out.print(lastCloseSite_);
+  out.print(F("/0x")); out.print(lastCloseState_, HEX);
+  out.print(F("/")); out.print(lastClosePhase_);
+  out.print(F("@")); out.println(lastCloseMs_);
 }
 
 bool CooperativeEthernet::command(uint8_t index, uint8_t value, Phase waiting) {
@@ -235,6 +249,15 @@ bool CooperativeEthernet::command(uint8_t index, uint8_t value, Phase waiting) {
 
 void CooperativeEthernet::close(uint8_t index) {
   command(index, kClose, CLOSE_WAIT);
+}
+
+void CooperativeEthernet::closeAt(uint8_t index, uint8_t site, uint8_t state) {
+  if (site < sizeof(closes_) / sizeof(closes_[0]) && closes_[site] < 65535) ++closes_[site];
+  lastCloseSite_ = site;
+  lastCloseState_ = state;
+  lastClosePhase_ = static_cast<uint8_t>(sockets_[index].phase);
+  lastCloseMs_ = millis();
+  close(index);
 }
 
 void CooperativeEthernet::fail() {
@@ -281,7 +304,7 @@ void CooperativeEthernet::pollSocket(uint8_t index, CommandHandler handler) {
 
   switch (socket.phase) {
     case CLOSED:
-      if (state != kClosed) { close(index); return; }
+      if (state != kClosed) { closeAt(index, 1, state); return; }
       if (!write8(base + kSocketMode, 0x01) || !write16(base + kPort, port_) ||
           !write8(base + kInterrupt, 0xff)) { fail(); return; }
       command(index, kOpen, OPEN_WAIT);
@@ -303,19 +326,19 @@ void CooperativeEthernet::pollSocket(uint8_t index, CommandHandler handler) {
       if (!read8(base + kStatus, state)) { fail(); return; }
       if (socket.phase == OPEN_WAIT) {
         if (state == kInit) command(index, kListen, LISTEN_WAIT);
-        else if (state == kListening || state == kSynReceived ||
+        else if (state == kListening || state == kSynReceived || state == kArp ||
                  state == kEstablished || state == kPeerClosed) {
           socket.phase = LISTENING;
           socket.connectedAt = 0;
         } else if (static_cast<uint32_t>(now - socket.phaseStarted) >= kCommandWaitMs)
-          close(index);
+          closeAt(index, 2, state);
       } else if (socket.phase == LISTEN_WAIT) {
-        if (state == kListening || state == kSynReceived ||
+        if (state == kListening || state == kSynReceived || state == kArp ||
             state == kEstablished || state == kPeerClosed) {
           socket.phase = LISTENING;
           socket.connectedAt = 0;
         } else if (static_cast<uint32_t>(now - socket.phaseStarted) >= kCommandWaitMs)
-          close(index);
+          closeAt(index, 3, state);
       } else if (socket.phase == RECV_WAIT) {
         socket.phase = socket.commandIssued ? REPLY_WAIT_SPACE : RECEIVING;
         socket.phaseStarted = now;
@@ -333,9 +356,12 @@ void CooperativeEthernet::pollSocket(uint8_t index, CommandHandler handler) {
       if (state == kClosed) { socket.phase = CLOSED; return; }
       if (state != kEstablished && state != kPeerClosed) {
         if (!socket.connectedAt) socket.connectedAt = now;
-        if (state != kSynReceived ||
-            static_cast<uint32_t>(now - socket.connectedAt) >= kPeerDeadlineMs)
-          close(index);
+        // Wait out any other state until the peer deadline instead of closing
+        // at once. On the nozzle board (MAX31865 sharing the SPI bus) Sn_SR of
+        // a LISTEN socket occasionally reads back with a flipped bit (0x10,
+        // 0x15), and closing on that sends a reset to a healthy connection.
+        if (static_cast<uint32_t>(now - socket.connectedAt) >= kPeerDeadlineMs)
+          closeAt(index, 4, state);
         return;
       }
       socket.connectedAt = now;
@@ -348,12 +374,12 @@ void CooperativeEthernet::pollSocket(uint8_t index, CommandHandler handler) {
       return;
     case RECEIVING: {
       if (static_cast<uint32_t>(now - socket.connectedAt) >= kPeerDeadlineMs) {
-        close(index); return;
+        closeAt(index, 5, state); return;
       }
       uint16_t available;
       if (!readCounter(base + kRxAvailable, available)) { fail(); return; }
       if (!available) {
-        if (state != kEstablished) close(index);
+        if (state != kEstablished && state != kArp) closeAt(index, 6, state);
         return;
       }
       const uint16_t count = available < 16 ? available : 16;
@@ -389,7 +415,7 @@ void CooperativeEthernet::pollSocket(uint8_t index, CommandHandler handler) {
     }
     case REPLY_WAIT_SPACE: {
       if (static_cast<uint32_t>(now - socket.phaseStarted) >= kPeerDeadlineMs) {
-        close(index); return;
+        closeAt(index, 7, state); return;
       }
       uint16_t free, pointer;
       if (!readCounter(base + kTxFree, free)) { fail(); return; }
@@ -409,14 +435,14 @@ void CooperativeEthernet::pollSocket(uint8_t index, CommandHandler handler) {
         command(index, kDisconnect, DISCONNECT_WAIT);
       } else if ((interrupts & kSendTimeout) ||
                  static_cast<uint32_t>(now - socket.phaseStarted) >= kPeerDeadlineMs)
-        close(index);
+        closeAt(index, 8, state);
       return;
     }
     case DISCONNECT_WAIT:
       if (!read8(base + kCommand, pending)) { fail(); return; }
       if (!pending && state == kClosed) socket.phase = CLOSED;
       else if (static_cast<uint32_t>(now - socket.phaseStarted) >= 100)
-        close(index);
+        closeAt(index, 9, state);
       return;
   }
 }

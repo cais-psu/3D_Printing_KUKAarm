@@ -71,6 +71,12 @@ class CooperativeEthernet {
   bool writeTransmit(uint8_t socket, uint16_t pointer, const uint8_t *data, uint16_t length);
   bool command(uint8_t socket, uint8_t value, Phase waiting);
   void close(uint8_t socket);
+  void closeAt(uint8_t socket, uint8_t site, uint8_t state);
+  uint16_t closes_[10] = {};
+  uint8_t lastCloseSite_ = 0;
+  uint8_t lastCloseState_ = 0;
+  uint8_t lastClosePhase_ = 0;
+  uint32_t lastCloseMs_ = 0;
   void fail();
   void pollSocket(uint8_t index, CommandHandler handler);
 };

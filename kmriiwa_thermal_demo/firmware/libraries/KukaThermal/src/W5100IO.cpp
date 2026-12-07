@@ -48,7 +48,9 @@ class W5100IO : public RegisterIO {
 #if defined(__AVR__)
     // SPI.transfer() itself waits forever for SPIF. The AVR byte primitive
     // above is bounded as well as the higher-level W5100 socket commands.
-    SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
+    // 4 MHz rather than 8 MHz: the shared bus has long jumper wires to the
+    // MAX31865 on the nozzle board, and 8 MHz produced occasional bit errors.
+    SPI.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
     bool success = true;
     for (uint16_t index = 0; index < length; ++index) {
       digitalWrite(10, LOW);
